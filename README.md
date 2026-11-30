@@ -22,11 +22,30 @@ Each run writes a new object, for example `gs://BUCKET/workbenches/unused-workbe
   - `roles/notebooks.viewer` on the project
   - `roles/storage.objectCreator` on the bucket
 
+## Configure
+
+Put the settings in `.env` in this directory. The file is already created, and it is not committed.
+
+```env
+PROJECT_ID=your-gcp-project
+GOOGLE_CLOUD_PROJECT=your-gcp-project
+BUCKET_NAME=your-report-bucket
+STALE_MONTHS=2
+```
+
+`BUCKET_NAME` is required. Set `PROJECT_ID` or `GOOGLE_CLOUD_PROJECT` to the project that owns the workbenches. `STALE_MONTHS` defaults to `2` when it is omitted.
+
+The function loads `.env` on startup and does not replace variables that are already set. Cloud Functions sets `GOOGLE_CLOUD_PROJECT` itself. `.env` is listed in `.gcloudignore`, so the file is not uploaded with the source. Deploy passes the same values as function environment variables.
+
 ## Deploy
 
-Replace `YOUR_PROJECT`, `YOUR_REGION`, `YOUR_BUCKET`, and the service account email.
+Replace `YOUR_PROJECT`, `YOUR_REGION`, and the service account email. Bucket, project, and age come from `.env`.
 
 ```bash
+set -a
+source .env
+set +a
+
 gcloud config set project YOUR_PROJECT
 
 gcloud services enable notebooks.googleapis.com cloudfunctions.googleapis.com \
@@ -42,10 +61,8 @@ gcloud functions deploy report-unused-workbenches \
   --trigger-http \
   --no-allow-unauthenticated \
   --service-account=report-workbenches@YOUR_PROJECT.iam.gserviceaccount.com \
-  --set-env-vars=BUCKET_NAME=YOUR_BUCKET,STALE_MONTHS=2
+  --set-env-vars="BUCKET_NAME=${BUCKET_NAME},STALE_MONTHS=${STALE_MONTHS},PROJECT_ID=${PROJECT_ID}"
 ```
-
-`GOOGLE_CLOUD_PROJECT` is set by Cloud Functions, so you do not need to pass the project id. `STALE_MONTHS` defaults to 2.
 
 ## Run it
 
@@ -73,6 +90,17 @@ gcloud scheduler jobs create http report-unused-workbenches \
 
 That example runs every Monday at 06:00 in the scheduler location's timezone.
 
+## Run it locally
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+functions-framework --target=report_unused_workbenches --debug
+```
+
+The local server reads `.env` from this directory. Open `http://localhost:8080`.
+
 ## Configuration
 
 | Variable | Required | Default | Purpose |
@@ -80,3 +108,4 @@ That example runs every Monday at 06:00 in the scheduler location's timezone.
 | `BUCKET_NAME` | yes | | Cloud Storage bucket that receives the CSV |
 | `STALE_MONTHS` | no | `2` | How many calendar months back the cutoff sits |
 | `PROJECT_ID` | no | `GOOGLE_CLOUD_PROJECT` | Project whose workbenches are listed |
+| `GOOGLE_CLOUD_PROJECT` | no | set by Cloud Functions | Used when `PROJECT_ID` is empty |
