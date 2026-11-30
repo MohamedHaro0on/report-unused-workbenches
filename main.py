@@ -17,9 +17,12 @@ import os
 from datetime import datetime, timedelta, timezone
 
 import functions_framework
+from dotenv import load_dotenv
 from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import notebooks_v2
 from google.cloud import storage
+
+load_dotenv()
 
 logger = logging.getLogger(__name__)
 
