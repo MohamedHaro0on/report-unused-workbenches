@@ -1,7 +1,7 @@
-"""Report Vertex AI Workbench instances that have not been updated in 2 months.
+"""Report Vertex AI Workbench instances that have not been updated in 60 days.
 
 Lists every Workbench instance in the project, keeps those whose update time
-is at least STALE_MONTHS old, and writes a CSV to Cloud Storage with:
+is at least STALE_DAYS old, and writes a CSV to Cloud Storage with:
 
     name, last_modified, owner
 
@@ -28,27 +28,7 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 logger = logging.getLogger(__name__)
 
 CSV_HEADER = ("name", "last_modified", "owner")
-DEFAULT_STALE_MONTHS = 2
-
-
-def subtract_months(moment: datetime, months: int) -> datetime:
-    """Return the same clock time, shifted back by a number of calendar months."""
-    if months < 0:
-        raise ValueError("months must be >= 0")
-
-    year = moment.year
-    month = moment.month - months
-    while month <= 0:
-        month += 12
-        year -= 1
-
-    if month == 12:
-        month_after = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
-    else:
-        month_after = datetime(year, month + 1, 1, tzinfo=timezone.utc)
-    last_day = (month_after - timedelta(days=1)).day
-    day = min(moment.day, last_day)
-    return moment.replace(year=year, month=month, day=day)
+DEFAULT_STALE_DAYS = 60
 
 
 def as_utc(value: datetime) -> datetime:
@@ -121,9 +101,9 @@ def upload_csv(bucket_name: str, object_name: str, contents: str) -> str:
     return f"gs://{bucket_name}/{object_name}"
 
 
-def build_report(project_id: str, bucket_name: str, stale_months: int, now: datetime | None = None) -> dict:
+def build_report(project_id: str, bucket_name: str, stale_days: int, now: datetime | None = None) -> dict:
     now = as_utc(now or datetime.now(timezone.utc))
-    cutoff = subtract_months(now, stale_months)
+    cutoff = now - timedelta(days=stale_days)
     instances = list(list_workbenches(project_id))
     rows = select_stale_workbenches(instances, cutoff)
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
@@ -136,7 +116,7 @@ def build_report(project_id: str, bucket_name: str, stale_months: int, now: date
         "workbench_count": len(rows),
         "scanned_count": len(instances),
         "cutoff": cutoff.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "stale_months": stale_months,
+        "stale_days": stale_days,
     }
 
 
@@ -147,14 +127,14 @@ def _setting(name: str) -> str:
 def _settings() -> tuple[str, str, int]:
     project_id = _setting("PROJECT_ID") or _setting("GOOGLE_CLOUD_PROJECT")
     bucket_name = _setting("BUCKET_NAME")
-    stale_months = int(_setting("STALE_MONTHS") or DEFAULT_STALE_MONTHS)
+    stale_days = int(_setting("STALE_DAYS") or DEFAULT_STALE_DAYS)
     if not project_id:
         raise ValueError("PROJECT_ID or GOOGLE_CLOUD_PROJECT must be set")
     if not bucket_name:
         raise ValueError("BUCKET_NAME must be set")
-    if stale_months < 0:
-        raise ValueError("STALE_MONTHS must be >= 0")
-    return project_id, bucket_name, stale_months
+    if stale_days < 0:
+        raise ValueError("STALE_DAYS must be >= 0")
+    return project_id, bucket_name, stale_days
 
 
 @functions_framework.http
@@ -162,8 +142,8 @@ def report_unused_workbenches(request):
     """HTTP entry point. Intended to be called by Cloud Scheduler."""
     del request  # The report uses environment config, not the request body.
     try:
-        project_id, bucket_name, stale_months = _settings()
-        report = build_report(project_id, bucket_name, stale_months)
+        project_id, bucket_name, stale_days = _settings()
+        report = build_report(project_id, bucket_name, stale_days)
     except (ValueError, GoogleAPICallError) as exc:
         logger.exception("Failed to build unused workbench report")
         return {"error": str(exc)}, 500

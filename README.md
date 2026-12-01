@@ -1,6 +1,6 @@
 # Report unused workbenches
 
-HTTP Cloud Function that lists every Vertex AI Workbench instance in a Google Cloud project, keeps the ones last updated at least two months ago, and writes a CSV to Cloud Storage.
+HTTP Cloud Function that lists every Vertex AI Workbench instance in a Google Cloud project, keeps the ones last updated at least 60 days ago, and writes a CSV to Cloud Storage.
 
 The CSV columns are:
 
@@ -9,7 +9,7 @@ name,last_modified,owner
 old-nb,2026-09-01T00:00:00Z,a@example.com
 ```
 
-`last_modified` is the instance `updateTime` from the Notebooks API: the last time the workbench resource changed (start, stop, or a configuration change). It is not the last edit inside a notebook file. A workbench is included when that time is on or before two calendar months ago. Owner is the instance owner email when the API returns one, otherwise the account that created the workbench.
+`last_modified` is the instance `updateTime` from the Notebooks API: the last time the workbench resource changed (start, stop, or a configuration change). It is not the last edit inside a notebook file. A workbench is included when that time is at least `STALE_DAYS` old. The default is 60 days. Owner is the instance owner email when the API returns one, otherwise the account that created the workbench.
 
 Each run writes a new object, for example `gs://BUCKET/workbenches/unused-workbenches-20261130T134200Z.csv`. An empty result still uploads a file that contains only the header.
 
@@ -31,7 +31,7 @@ PROJECT_ID=vf-grp-aib-dev-dna-sbx-alpha
 GOOGLE_CLOUD_PROJECT=vf-grp-aib-dev-dna-sbx-alpha
 REGION=europe-west1
 BUCKET_NAME=your-report-bucket
-STALE_MONTHS=2
+STALE_DAYS=60
 SERVICE_ACCOUNT=1054229970714-compute@developer.gserviceaccount.com
 BUILD_WORKER_POOL=projects/vf-grp-aib-dev-dna-sbx-alpha/locations/europe-west1/workerPools/workerpool
 BUILD_SERVICE_ACCOUNT=projects/vf-grp-aib-dev-dna-sbx-alpha/serviceAccounts/1054229970714-compute@developer.gserviceaccount.com
@@ -40,7 +40,7 @@ EGRESS_SETTINGS=private-ranges-only
 INGRESS_SETTINGS=internal-and-gclb
 ```
 
-`BUCKET_NAME`, `PROJECT_ID`, and `REGION` are required for deploy. `STALE_MONTHS` defaults to `2` when it is omitted.
+`BUCKET_NAME`, `PROJECT_ID`, and `REGION` are required for deploy. `STALE_DAYS` defaults to `60` when it is omitted.
 
 This project’s organization policy also requires a VPC connector, an explicit egress setting, an explicit ingress setting, and a Cloud Build worker pool. Read the allowed values, then put them in `.env`:
 
@@ -54,7 +54,7 @@ gcloud builds worker-pools list --project="${PROJECT_ID}" --region="${REGION}"
 
 `EGRESS_SETTINGS` is `private-ranges-only` or `all`. `INGRESS_SETTINGS` is `all`, `internal-only`, or `internal-and-gclb`. Use only a value the policy lists.
 
-The function loads `.env` from the same directory as `main.py` on startup. That file is uploaded with the function source and is not committed. `PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`, `BUCKET_NAME`, and `STALE_MONTHS` are read from it. A variable already set in the environment is left as it is.
+The function loads `.env` from the same directory as `main.py` on startup. That file is uploaded with the function source and is not committed. `PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`, `BUCKET_NAME`, and `STALE_DAYS` are read from it. A variable already set in the environment is left as it is.
 
 ## Deploy
 
@@ -84,7 +84,7 @@ gcloud functions deploy report-unused-workbenches \
   --ingress-settings="${INGRESS_SETTINGS}" \
   --build-worker-pool="${BUILD_WORKER_POOL}" \
   --build-service-account="${BUILD_SERVICE_ACCOUNT}" \
-  --set-env-vars="BUCKET_NAME=${BUCKET_NAME},STALE_MONTHS=${STALE_MONTHS},PROJECT_ID=${PROJECT_ID}"
+  --set-env-vars="BUCKET_NAME=${BUCKET_NAME},STALE_DAYS=${STALE_DAYS},PROJECT_ID=${PROJECT_ID}"
 ```
 
 `--no-gen2` deploys a 1st gen function. The VPC, ingress, egress, and worker-pool flags are required by the organization policy on this project. On Windows Command Prompt, source is not available and `${BUCKET_NAME}` is not expanded. Set the variables, then use `%BUCKET_NAME%` in the command.
@@ -131,7 +131,7 @@ The local server reads `.env` from this directory. Open `http://localhost:8080`.
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
 | `BUCKET_NAME` | yes | | Cloud Storage bucket that receives the CSV |
-| `STALE_MONTHS` | no | `2` | How many calendar months back the cutoff sits |
+| `STALE_DAYS` | no | `60` | How many days back the cutoff sits |
 | `PROJECT_ID` | no | `GOOGLE_CLOUD_PROJECT` | Project whose workbenches are listed |
 | `GOOGLE_CLOUD_PROJECT` | no | set by Cloud Functions | Used when `PROJECT_ID` is empty |
 | `REGION` | yes, for deploy | | Region for the function and Cloud Scheduler, such as `us-central1` |
