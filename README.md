@@ -61,33 +61,11 @@ The service loads `env` or `.env` on startup and does not replace variables that
 
 ## Build and push the image
 
-Workbench `gcloud` does not include the Cloud Run command group. `gcloud run deploy`, `gcloud alpha run deploy`, and `gcloud beta run deploy` all fail for that reason. Alpha and beta are not a separate install of the same command.
-
-Build the image with Docker, tag it with the Artifact Registry host, and let `gcloud` sign Docker in. `gcloud auth configure-docker` is part of the base SDK, so it works on Workbench.
-
-Set `ARTIFACT_REPOSITORY` to the Docker repository that already exists in the project. List repositories with:
+The image is published to Docker Hub as `mohamedharoon0/report-unused-workbenches`.
 
 ```bash
-gcloud artifacts repositories list --location="${REGION}"
-```
-
-From the Workbench terminal, in this directory:
-
-```bash
-set -a
-source env
-set +a
-
-gcloud config set project "${PROJECT_ID}"
-gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
-
-IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${ARTIFACT_REPOSITORY}/report-unused-workbenches:latest"
-
-docker build \
-  --build-arg "MIRROR_PROJECT_ID=${MIRROR_PROJECT_ID}" \
-  --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
-  -t "${IMAGE}" .
-docker push "${IMAGE}"
+docker login
+bash build-and-push.sh
 ```
 
 `BUCKET_NAME`, `PROJECT_ID`, and `STALE_MONTHS` are not copied into the image. Set them as environment variables when the container runs. A variable already present in the environment is left as it is.
@@ -97,30 +75,8 @@ docker run --rm -p 8080:8080 \
   -e PROJECT_ID="${PROJECT_ID}" \
   -e BUCKET_NAME="${BUCKET_NAME}" \
   -e STALE_MONTHS="${STALE_MONTHS}" \
-  "${IMAGE}"
+  docker.io/mohamedharoon0/report-unused-workbenches:latest
 ```
-
-`MIRROR_PROJECT_ID` is declared before `FROM`, so Docker can pull `europe-west1-docker.pkg.dev/${MIRROR_PROJECT_ID}/${BASE_IMAGE}`. Pass it with `--build-arg`. A shell variable is not visible inside the Dockerfile. `BASE_IMAGE` is the rest of that path, including the tag, such as `dockerhub/library/python:3.12-slim`. Sign in with `gcloud auth configure-docker` before the build, because the base image is pulled from Artifact Registry.
-
-The tag must be the full Artifact Registry name. An example is `europe-west1-docker.pkg.dev/vf-grp-aib-dev-dna-sbx-alpha/your-repo/report-unused-workbenches:latest`.
-
-`bash build-and-push.sh` runs those same steps.
-
-After the push, open Cloud Run in the console and create a service from that image. The Workbench SDK cannot run `gcloud run deploy`. A laptop or Cloud Shell whose SDK includes the `run` component can deploy the image that was just pushed:
-
-```bash
-gcloud run deploy report-unused-workbenches \
-  --image="${IMAGE}" \
-  --region="${REGION}" \
-  --no-allow-unauthenticated \
-  --service-account="${SERVICE_ACCOUNT}" \
-  --vpc-connector="${VPC_CONNECTOR}" \
-  --vpc-egress="${VPC_EGRESS}" \
-  --ingress="${INGRESS}" \
-  --set-env-vars="BUCKET_NAME=${BUCKET_NAME},STALE_MONTHS=${STALE_MONTHS},PROJECT_ID=${PROJECT_ID}"
-```
-
-That command uses `--image`, so Cloud Build does not build the source and the worker-pool flag is not required.
 
 ## Run it
 

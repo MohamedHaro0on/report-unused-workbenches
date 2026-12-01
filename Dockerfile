@@ -1,6 +1,4 @@
-ARG MIRROR_PROJECT_ID
-ARG BASE_IMAGE
-FROM europe-west1-docker.pkg.dev/${MIRROR_PROJECT_ID}/${BASE_IMAGE}
+FROM python:3.12-slim
 
 WORKDIR /app
 
