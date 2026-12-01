@@ -22,8 +22,9 @@ from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import notebooks_v2
 from google.cloud import storage
 
-load_dotenv()
-load_dotenv("env")
+# A settings file fills in only what the process environment did not already set.
+load_dotenv(override=False)
+load_dotenv("env", override=False)
 
 logger = logging.getLogger(__name__)
 

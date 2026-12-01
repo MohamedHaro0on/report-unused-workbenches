@@ -30,3 +30,4 @@ docker build \
 docker push "${image}"
 
 echo "Pushed ${image}"
+echo "Set PROJECT_ID, BUCKET_NAME, and STALE_MONTHS as environment variables when the container runs."

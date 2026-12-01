@@ -12,5 +12,8 @@ COPY main.py .
 RUN useradd --create-home appuser
 USER appuser
 
-ENV PORT=8080
+ENV PORT=8080 \
+    PROJECT_ID="" \
+    BUCKET_NAME="" \
+    STALE_MONTHS="2"
 CMD functions-framework --target=report_unused_workbenches --port=${PORT}
