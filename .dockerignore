@@ -1,0 +1,10 @@
+.git
+.gitignore
+.gcloudignore
+.dockerignore
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+README.md

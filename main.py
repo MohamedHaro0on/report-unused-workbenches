@@ -154,7 +154,7 @@ def _settings() -> tuple[str, str, int]:
 
 @functions_framework.http
 def report_unused_workbenches(request):
-    """HTTP entry point. Intended to be called by Cloud Scheduler."""
+    """HTTP entry point for the Cloud Run service. Intended to be called by Cloud Scheduler."""
     del request  # The report uses environment config, not the request body.
     try:
         project_id, bucket_name, stale_months = _settings()

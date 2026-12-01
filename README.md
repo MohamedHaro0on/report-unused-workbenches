@@ -1,6 +1,6 @@
 # Report unused workbenches
 
-HTTP Cloud Function that lists every Vertex AI Workbench instance in a Google Cloud project, keeps the ones last updated at least two months ago, and writes a CSV to Cloud Storage.
+Cloud Run service that lists every Vertex AI Workbench instance in a Google Cloud project, keeps the ones last updated at least two months ago, and writes a CSV to Cloud Storage.
 
 The CSV columns are:
 
@@ -18,59 +18,77 @@ Each run writes a new object, for example `gs://BUCKET/workbenches/unused-workbe
 - A Google Cloud project with billing enabled
 - `gcloud` authenticated against that project
 - A Cloud Storage bucket for the CSV
-- A service account that can list workbenches and create objects in that bucket:
+- A runtime service account that can list workbenches and create objects in that bucket:
   - `roles/notebooks.viewer` on the project
   - `roles/storage.objectCreator` on the bucket
 
 ## Configure
 
-Put the settings in `.env` in this directory. The file is already created, and it is not committed.
+Put the settings in `.env` in this directory. The file is not committed.
 
 ```env
 PROJECT_ID=your-gcp-project
 GOOGLE_CLOUD_PROJECT=your-gcp-project
+REGION=europe-west1
 BUCKET_NAME=your-report-bucket
 STALE_MONTHS=2
+SERVICE_ACCOUNT=1054229970714-compute@developer.gserviceaccount.com
+BUILD_WORKER_POOL=projects/your-gcp-project/locations/europe-west1/workerPools/your-pool
+BUILD_SERVICE_ACCOUNT=projects/your-gcp-project/serviceAccounts/cloud-build@your-gcp-project.iam.gserviceaccount.com
+VPC_CONNECTOR=your-vpc-connector
+VPC_EGRESS=all-traffic
+INGRESS=internal
 ```
 
-`BUCKET_NAME` is required. Set `PROJECT_ID` or `GOOGLE_CLOUD_PROJECT` to the project that owns the workbenches. `STALE_MONTHS` defaults to `2` when it is omitted.
+`BUCKET_NAME`, `PROJECT_ID`, `REGION`, and `SERVICE_ACCOUNT` are required for deploy. `STALE_MONTHS` defaults to `2` when it is omitted.
 
-The function loads `.env` on startup and does not replace variables that are already set. Cloud Functions sets `GOOGLE_CLOUD_PROJECT` itself. `.env` is listed in `.gcloudignore`, so the file is not uploaded with the source. Deploy passes the same values as function environment variables.
+Cloud Build still rejects a source deploy that does not name an allowed worker pool. `VPC_EGRESS` is `all-traffic` or `private-ranges-only`. `INGRESS` is `all`, `internal`, or `internal-and-cloud-load-balancing`. Those are the Cloud Run names. A Cloud Functions value such as `all` for egress or `internal-only` for ingress is not accepted here.
+
+Find the connector and worker pool in the project:
+
+```bash
+gcloud compute networks vpc-access connectors list --project="${PROJECT_ID}" --region="${REGION}"
+gcloud builds worker-pools list --project="${PROJECT_ID}" --region="${REGION}"
+gcloud resource-manager org-policies describe constraints/cloudbuild.allowedWorkerPools --project="${PROJECT_ID}"
+```
+
+The service loads `.env` on startup and does not replace variables that are already set. Cloud Run sets `GOOGLE_CLOUD_PROJECT` when the service runs in that project. `.env` is listed in `.gcloudignore` and `.dockerignore`, so it is not uploaded. Deploy passes the same report settings as service environment variables.
 
 ## Deploy
 
-Replace `YOUR_PROJECT`, `YOUR_REGION`, and the service account email. Bucket, project, and age come from `.env`.
+Source `.env` first.
 
 ```bash
 set -a
 source .env
 set +a
 
-gcloud config set project YOUR_PROJECT
+gcloud config set project "${PROJECT_ID}"
 
-gcloud services enable notebooks.googleapis.com cloudfunctions.googleapis.com \
-  run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
-  storage.googleapis.com
+gcloud services enable notebooks.googleapis.com run.googleapis.com \
+  cloudbuild.googleapis.com artifactregistry.googleapis.com storage.googleapis.com
 
-gcloud functions deploy report-unused-workbenches \
-  --gen2 \
-  --runtime=python312 \
-  --region=YOUR_REGION \
+gcloud run deploy report-unused-workbenches \
   --source=. \
-  --entry-point=report_unused_workbenches \
-  --trigger-http \
+  --region="${REGION}" \
   --no-allow-unauthenticated \
-  --service-account=report-workbenches@YOUR_PROJECT.iam.gserviceaccount.com \
+  --service-account="${SERVICE_ACCOUNT}" \
+  --vpc-connector="${VPC_CONNECTOR}" \
+  --vpc-egress="${VPC_EGRESS}" \
+  --ingress="${INGRESS}" \
+  --build-worker-pool="${BUILD_WORKER_POOL}" \
+  --build-service-account="${BUILD_SERVICE_ACCOUNT}" \
   --set-env-vars="BUCKET_NAME=${BUCKET_NAME},STALE_MONTHS=${STALE_MONTHS},PROJECT_ID=${PROJECT_ID}"
 ```
+
+This deploys a Cloud Run service from the `Dockerfile`. It does not deploy a Cloud Function. On Windows Command Prompt, `source` is not available and `${BUCKET_NAME}` is not expanded. Set the variables with `set`, then use `%BUCKET_NAME%` in the command.
 
 ## Run it
 
 ```bash
-URL=$(gcloud functions describe report-unused-workbenches \
-  --gen2 \
-  --region=YOUR_REGION \
-  --format='value(serviceConfig.uri)')
+URL=$(gcloud run services describe report-unused-workbenches \
+  --region="${REGION}" \
+  --format='value(status.url)')
 
 curl -H "Authorization: Bearer $(gcloud auth print-identity-token)" "$URL"
 ```
@@ -81,14 +99,14 @@ A successful response includes the bucket, object name, `gs://` URI, how many st
 
 ```bash
 gcloud scheduler jobs create http report-unused-workbenches \
-  --location=YOUR_REGION \
+  --location="${REGION}" \
   --schedule="0 6 * * 1" \
   --uri="$URL" \
   --http-method=GET \
-  --oidc-service-account-email=report-workbenches@YOUR_PROJECT.iam.gserviceaccount.com
+  --oidc-service-account-email="${SERVICE_ACCOUNT}"
 ```
 
-That example runs every Monday at 06:00 in the scheduler location's timezone.
+That example runs every Monday at 06:00 in the scheduler location's timezone. Ingress `internal` does not accept calls from Cloud Scheduler. Use an ingress value the organization allows that Cloud Scheduler can reach, or call the service from inside the VPC.
 
 ## Run it locally
 
@@ -108,4 +126,11 @@ The local server reads `.env` from this directory. Open `http://localhost:8080`.
 | `BUCKET_NAME` | yes | | Cloud Storage bucket that receives the CSV |
 | `STALE_MONTHS` | no | `2` | How many calendar months back the cutoff sits |
 | `PROJECT_ID` | no | `GOOGLE_CLOUD_PROJECT` | Project whose workbenches are listed |
-| `GOOGLE_CLOUD_PROJECT` | no | set by Cloud Functions | Used when `PROJECT_ID` is empty |
+| `GOOGLE_CLOUD_PROJECT` | no | set by Cloud Run | Used when `PROJECT_ID` is empty |
+| `REGION` | yes, for deploy | | Region for the service and Cloud Scheduler |
+| `SERVICE_ACCOUNT` | yes, for deploy | | Runtime identity, an email address |
+| `BUILD_WORKER_POOL` | yes, for this org policy | | Cloud Build private pool, `projects/PROJECT_ID/locations/REGION/workerPools/POOL_NAME` |
+| `BUILD_SERVICE_ACCOUNT` | yes, for deploy | | Cloud Build identity, `projects/PROJECT_ID/serviceAccounts/EMAIL` |
+| `VPC_CONNECTOR` | yes, when the network requires it | | Serverless VPC Access connector in the service region |
+| `VPC_EGRESS` | yes, when a connector is set | `all-traffic` | `all-traffic` or `private-ranges-only` |
+| `INGRESS` | yes, for deploy | `internal` | `all`, `internal`, or `internal-and-cloud-load-balancing` |
