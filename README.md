@@ -36,6 +36,8 @@ BUCKET_NAME=your-report-bucket
 STALE_MONTHS=2
 SERVICE_ACCOUNT=1054229970714-compute@developer.gserviceaccount.com
 ARTIFACT_REPOSITORY=your-artifact-registry-repo
+MIRROR_PROJECT_ID=project-that-hosts-the-base-image
+BASE_IMAGE=dockerhub/library/python:3.12-slim
 BUILD_WORKER_POOL=projects/your-gcp-project/locations/europe-west1/workerPools/your-pool
 BUILD_SERVICE_ACCOUNT=projects/your-gcp-project/serviceAccounts/cloud-build@your-gcp-project.iam.gserviceaccount.com
 VPC_CONNECTOR=your-vpc-connector
@@ -81,9 +83,14 @@ gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
 
 IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${ARTIFACT_REPOSITORY}/report-unused-workbenches:latest"
 
-docker build -t "${IMAGE}" .
+docker build \
+  --build-arg "MIRROR_PROJECT_ID=${MIRROR_PROJECT_ID}" \
+  --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
+  -t "${IMAGE}" .
 docker push "${IMAGE}"
 ```
+
+`MIRROR_PROJECT_ID` is declared before `FROM`, so Docker can pull `europe-west1-docker.pkg.dev/${MIRROR_PROJECT_ID}/${BASE_IMAGE}`. Pass it with `--build-arg`. A shell variable is not visible inside the Dockerfile. `BASE_IMAGE` is the rest of that path, including the tag, such as `dockerhub/library/python:3.12-slim`. Sign in with `gcloud auth configure-docker` before the build, because the base image is pulled from Artifact Registry.
 
 The tag must be the full Artifact Registry name. An example is `europe-west1-docker.pkg.dev/vf-grp-aib-dev-dna-sbx-alpha/your-repo/report-unused-workbenches:latest`.
 
