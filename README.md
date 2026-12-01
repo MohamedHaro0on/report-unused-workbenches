@@ -35,6 +35,7 @@ REGION=europe-west1
 BUCKET_NAME=your-report-bucket
 STALE_MONTHS=2
 SERVICE_ACCOUNT=1054229970714-compute@developer.gserviceaccount.com
+ARTIFACT_REPOSITORY=your-artifact-registry-repo
 BUILD_WORKER_POOL=projects/your-gcp-project/locations/europe-west1/workerPools/your-pool
 BUILD_SERVICE_ACCOUNT=projects/your-gcp-project/serviceAccounts/cloud-build@your-gcp-project.iam.gserviceaccount.com
 VPC_CONNECTOR=your-vpc-connector
@@ -56,9 +57,19 @@ gcloud resource-manager org-policies describe constraints/cloudbuild.allowedWork
 
 The service loads `env` or `.env` on startup and does not replace variables that are already set. Cloud Run sets `GOOGLE_CLOUD_PROJECT` when the service runs in that project. Both settings files are left out of the image and the Cloud Run upload. Deploy passes the same report settings as service environment variables.
 
-## Deploy
+## Build and push the image
 
-Source `env` first. On Workbench, run this from the terminal if the file browser will not create the file.
+Workbench `gcloud` does not include the Cloud Run command group. `gcloud run deploy`, `gcloud alpha run deploy`, and `gcloud beta run deploy` all fail for that reason. Alpha and beta are not a separate install of the same command.
+
+Build the image with Docker, tag it with the Artifact Registry host, and let `gcloud` sign Docker in. `gcloud auth configure-docker` is part of the base SDK, so it works on Workbench.
+
+Set `ARTIFACT_REPOSITORY` to the Docker repository that already exists in the project. List repositories with:
+
+```bash
+gcloud artifacts repositories list --location="${REGION}"
+```
+
+From the Workbench terminal, in this directory:
 
 ```bash
 set -a
@@ -66,24 +77,33 @@ source env
 set +a
 
 gcloud config set project "${PROJECT_ID}"
+gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
 
-gcloud services enable notebooks.googleapis.com run.googleapis.com \
-  cloudbuild.googleapis.com artifactregistry.googleapis.com storage.googleapis.com
+IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${ARTIFACT_REPOSITORY}/report-unused-workbenches:latest"
 
+docker build -t "${IMAGE}" .
+docker push "${IMAGE}"
+```
+
+The tag must be the full Artifact Registry name. An example is `europe-west1-docker.pkg.dev/vf-grp-aib-dev-dna-sbx-alpha/your-repo/report-unused-workbenches:latest`.
+
+`bash build-and-push.sh` runs those same steps.
+
+After the push, open Cloud Run in the console and create a service from that image. The Workbench SDK cannot run `gcloud run deploy`. A laptop or Cloud Shell whose SDK includes the `run` component can deploy the image that was just pushed:
+
+```bash
 gcloud run deploy report-unused-workbenches \
-  --source=. \
+  --image="${IMAGE}" \
   --region="${REGION}" \
   --no-allow-unauthenticated \
   --service-account="${SERVICE_ACCOUNT}" \
   --vpc-connector="${VPC_CONNECTOR}" \
   --vpc-egress="${VPC_EGRESS}" \
   --ingress="${INGRESS}" \
-  --build-worker-pool="${BUILD_WORKER_POOL}" \
-  --build-service-account="${BUILD_SERVICE_ACCOUNT}" \
   --set-env-vars="BUCKET_NAME=${BUCKET_NAME},STALE_MONTHS=${STALE_MONTHS},PROJECT_ID=${PROJECT_ID}"
 ```
 
-This deploys a Cloud Run service from the `Dockerfile`. It does not deploy a Cloud Function. On Windows Command Prompt, `source` is not available and `${BUCKET_NAME}` is not expanded. Set the variables with `set`, then use `%BUCKET_NAME%` in the command.
+That command uses `--image`, so Cloud Build does not build the source and the worker-pool flag is not required.
 
 ## Run it
 
@@ -131,6 +151,7 @@ The local server reads `env` or `.env` from this directory. Open `http://localho
 | `GOOGLE_CLOUD_PROJECT` | no | set by Cloud Run | Used when `PROJECT_ID` is empty |
 | `REGION` | yes, for deploy | | Region for the service and Cloud Scheduler |
 | `SERVICE_ACCOUNT` | yes, for deploy | | Runtime identity, an email address |
+| `ARTIFACT_REPOSITORY` | yes, for the image push | | Docker repository name in Artifact Registry |
 | `BUILD_WORKER_POOL` | yes, for this org policy | | Cloud Build private pool, `projects/PROJECT_ID/locations/REGION/workerPools/POOL_NAME` |
 | `BUILD_SERVICE_ACCOUNT` | yes, for deploy | | Cloud Build identity, `projects/PROJECT_ID/serviceAccounts/EMAIL` |
 | `VPC_CONNECTOR` | yes, when the network requires it | | Serverless VPC Access connector in the service region |
