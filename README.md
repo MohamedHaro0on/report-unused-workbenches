@@ -24,7 +24,9 @@ Each run writes a new object, for example `gs://BUCKET/workbenches/unused-workbe
 
 ## Configure
 
-Put the settings in `.env` in this directory. The file is not committed.
+Put the settings in a file named `env` in this directory. Vertex AI Workbench cannot create a file whose name starts with a dot, so use `env` instead of `.env`. The service reads either file. Neither file is committed.
+
+The image build does not need that file or any other dotfile. The Dockerfile copies only `requirements.txt` and `main.py`. Pass `BUCKET_NAME`, `STALE_MONTHS`, and `PROJECT_ID` with `--set-env-vars` when you deploy.
 
 ```env
 PROJECT_ID=your-gcp-project
@@ -52,15 +54,15 @@ gcloud builds worker-pools list --project="${PROJECT_ID}" --region="${REGION}"
 gcloud resource-manager org-policies describe constraints/cloudbuild.allowedWorkerPools --project="${PROJECT_ID}"
 ```
 
-The service loads `.env` on startup and does not replace variables that are already set. Cloud Run sets `GOOGLE_CLOUD_PROJECT` when the service runs in that project. `.env` is listed in `.gcloudignore` and `.dockerignore`, so it is not uploaded. Deploy passes the same report settings as service environment variables.
+The service loads `env` or `.env` on startup and does not replace variables that are already set. Cloud Run sets `GOOGLE_CLOUD_PROJECT` when the service runs in that project. Both settings files are left out of the image and the Cloud Run upload. Deploy passes the same report settings as service environment variables.
 
 ## Deploy
 
-Source `.env` first.
+Source `env` first. On Workbench, run this from the terminal if the file browser will not create the file.
 
 ```bash
 set -a
-source .env
+source env
 set +a
 
 gcloud config set project "${PROJECT_ID}"
@@ -117,7 +119,7 @@ pip install -r requirements.txt
 functions-framework --target=report_unused_workbenches --debug
 ```
 
-The local server reads `.env` from this directory. Open `http://localhost:8080`.
+The local server reads `env` or `.env` from this directory. Open `http://localhost:8080`.
 
 ## Configuration
 

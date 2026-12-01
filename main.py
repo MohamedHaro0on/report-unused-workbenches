@@ -23,6 +23,7 @@ from google.cloud import notebooks_v2
 from google.cloud import storage
 
 load_dotenv()
+load_dotenv("env")
 
 logger = logging.getLogger(__name__)
 
