@@ -15,6 +15,7 @@ import io
 import logging
 import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import functions_framework
 from dotenv import load_dotenv
@@ -22,7 +23,7 @@ from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import notebooks_v2
 from google.cloud import storage
 
-load_dotenv()
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 logger = logging.getLogger(__name__)
 
@@ -139,10 +140,14 @@ def build_report(project_id: str, bucket_name: str, stale_months: int, now: date
     }
 
 
+def _setting(name: str) -> str:
+    return os.environ.get(name, "").strip()
+
+
 def _settings() -> tuple[str, str, int]:
-    project_id = os.environ.get("PROJECT_ID") or os.environ.get("GOOGLE_CLOUD_PROJECT")
-    bucket_name = os.environ.get("BUCKET_NAME")
-    stale_months = int(os.environ.get("STALE_MONTHS", DEFAULT_STALE_MONTHS))
+    project_id = _setting("PROJECT_ID") or _setting("GOOGLE_CLOUD_PROJECT")
+    bucket_name = _setting("BUCKET_NAME")
+    stale_months = int(_setting("STALE_MONTHS") or DEFAULT_STALE_MONTHS)
     if not project_id:
         raise ValueError("PROJECT_ID or GOOGLE_CLOUD_PROJECT must be set")
     if not bucket_name:

@@ -27,50 +27,75 @@ Each run writes a new object, for example `gs://BUCKET/workbenches/unused-workbe
 Put the settings in `.env` in this directory. The file is already created, and it is not committed.
 
 ```env
-PROJECT_ID=your-gcp-project
-GOOGLE_CLOUD_PROJECT=your-gcp-project
+PROJECT_ID=vf-grp-aib-dev-dna-sbx-alpha
+GOOGLE_CLOUD_PROJECT=vf-grp-aib-dev-dna-sbx-alpha
+REGION=europe-west1
 BUCKET_NAME=your-report-bucket
 STALE_MONTHS=2
+SERVICE_ACCOUNT=1054229970714-compute@developer.gserviceaccount.com
+BUILD_WORKER_POOL=projects/vf-grp-aib-dev-dna-sbx-alpha/locations/europe-west1/workerPools/workerpool
+BUILD_SERVICE_ACCOUNT=projects/vf-grp-aib-dev-dna-sbx-alpha/serviceAccounts/1054229970714-compute@developer.gserviceaccount.com
+VPC_CONNECTOR=cloudrun-vpc-connector
+EGRESS_SETTINGS=private-ranges-only
+INGRESS_SETTINGS=internal-and-gclb
 ```
 
-`BUCKET_NAME` is required. Set `PROJECT_ID` or `GOOGLE_CLOUD_PROJECT` to the project that owns the workbenches. `STALE_MONTHS` defaults to `2` when it is omitted.
+`BUCKET_NAME`, `PROJECT_ID`, and `REGION` are required for deploy. `STALE_MONTHS` defaults to `2` when it is omitted.
 
-The function loads `.env` on startup and does not replace variables that are already set. Cloud Functions sets `GOOGLE_CLOUD_PROJECT` itself. `.env` is listed in `.gcloudignore`, so the file is not uploaded with the source. Deploy passes the same values as function environment variables.
+This project’s organization policy also requires a VPC connector, an explicit egress setting, an explicit ingress setting, and a Cloud Build worker pool. Read the allowed values, then put them in `.env`:
+
+```bash
+gcloud resource-manager org-policies describe constraints/cloudfunctions.allowedIngressSettings --project="${PROJECT_ID}"
+gcloud resource-manager org-policies describe constraints/cloudfunctions.allowedVpcConnectorEgressSettings --project="${PROJECT_ID}"
+gcloud resource-manager org-policies describe constraints/cloudbuild.allowedWorkerPools --project="${PROJECT_ID}"
+gcloud compute networks vpc-access connectors list --project="${PROJECT_ID}" --region="${REGION}"
+gcloud builds worker-pools list --project="${PROJECT_ID}" --region="${REGION}"
+```
+
+`EGRESS_SETTINGS` is `private-ranges-only` or `all`. `INGRESS_SETTINGS` is `all`, `internal-only`, or `internal-and-gclb`. Use only a value the policy lists.
+
+The function loads `.env` from the same directory as `main.py` on startup. That file is uploaded with the function source and is not committed. `PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`, `BUCKET_NAME`, and `STALE_MONTHS` are read from it. A variable already set in the environment is left as it is.
 
 ## Deploy
 
-Replace `YOUR_PROJECT`, `YOUR_REGION`, and the service account email. Bucket, project, and age come from `.env`.
+Source `.env` first. Region, project, service account, bucket, and age all come from that file.
 
 ```bash
 set -a
 source .env
 set +a
 
-gcloud config set project YOUR_PROJECT
+gcloud config set project "${PROJECT_ID}"
 
 gcloud services enable notebooks.googleapis.com cloudfunctions.googleapis.com \
-  run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
-  storage.googleapis.com
+  cloudbuild.googleapis.com artifactregistry.googleapis.com storage.googleapis.com
 
 gcloud functions deploy report-unused-workbenches \
-  --gen2 \
+  --no-gen2 \
   --runtime=python312 \
-  --region=YOUR_REGION \
+  --region="${REGION}" \
   --source=. \
   --entry-point=report_unused_workbenches \
   --trigger-http \
   --no-allow-unauthenticated \
-  --service-account=report-workbenches@YOUR_PROJECT.iam.gserviceaccount.com \
+  --service-account="${SERVICE_ACCOUNT}" \
+  --vpc-connector="${VPC_CONNECTOR}" \
+  --egress-settings="${EGRESS_SETTINGS}" \
+  --ingress-settings="${INGRESS_SETTINGS}" \
+  --build-worker-pool="${BUILD_WORKER_POOL}" \
+  --build-service-account="${BUILD_SERVICE_ACCOUNT}" \
   --set-env-vars="BUCKET_NAME=${BUCKET_NAME},STALE_MONTHS=${STALE_MONTHS},PROJECT_ID=${PROJECT_ID}"
 ```
+
+`--no-gen2` deploys a 1st gen function. The VPC, ingress, egress, and worker-pool flags are required by the organization policy on this project. On Windows Command Prompt, source is not available and `${BUCKET_NAME}` is not expanded. Set the variables, then use `%BUCKET_NAME%` in the command.
 
 ## Run it
 
 ```bash
 URL=$(gcloud functions describe report-unused-workbenches \
-  --gen2 \
-  --region=YOUR_REGION \
-  --format='value(serviceConfig.uri)')
+  --no-gen2 \
+  --region="${REGION}" \
+  --format='value(httpsTrigger.url)')
 
 curl -H "Authorization: Bearer $(gcloud auth print-identity-token)" "$URL"
 ```
@@ -81,11 +106,11 @@ A successful response includes the bucket, object name, `gs://` URI, how many st
 
 ```bash
 gcloud scheduler jobs create http report-unused-workbenches \
-  --location=YOUR_REGION \
+  --location="${REGION}" \
   --schedule="0 6 * * 1" \
   --uri="$URL" \
   --http-method=GET \
-  --oidc-service-account-email=report-workbenches@YOUR_PROJECT.iam.gserviceaccount.com
+  --oidc-service-account-email="${SERVICE_ACCOUNT}"
 ```
 
 That example runs every Monday at 06:00 in the scheduler location's timezone.
@@ -109,3 +134,9 @@ The local server reads `.env` from this directory. Open `http://localhost:8080`.
 | `STALE_MONTHS` | no | `2` | How many calendar months back the cutoff sits |
 | `PROJECT_ID` | no | `GOOGLE_CLOUD_PROJECT` | Project whose workbenches are listed |
 | `GOOGLE_CLOUD_PROJECT` | no | set by Cloud Functions | Used when `PROJECT_ID` is empty |
+| `REGION` | yes, for deploy | | Region for the function and Cloud Scheduler, such as `us-central1` |
+| `BUILD_WORKER_POOL` | yes, for this org policy | | Cloud Build private pool, `projects/PROJECT_ID/locations/REGION/workerPools/POOL_NAME` |
+| `BUILD_SERVICE_ACCOUNT` | yes, for deploy | | Cloud Build identity, `projects/PROJECT_ID/serviceAccounts/EMAIL` |
+| `VPC_CONNECTOR` | yes, for this org policy | | Serverless VPC Access connector in the function region |
+| `EGRESS_SETTINGS` | yes, for this org policy | `private-ranges-only` | `private-ranges-only` or `all` |
+| `INGRESS_SETTINGS` | yes, for this org policy | `internal-and-gclb` | `all`, `internal-only`, or `internal-and-gclb` |
