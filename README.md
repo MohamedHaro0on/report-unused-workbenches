@@ -6,10 +6,14 @@ The CSV columns are:
 
 ```csv
 name,last_stop,owner
-vruushali-24,2026-03-16T15:01:53Z,a@example.com
+running-nb,2026-11-01T00:00:00Z,a@example.com
+vruushali-24,2026-03-16T15:01:53Z,b@example.com
+must be deleted workbenches:
+name,last_stop,owner
+vruushali-24,2026-03-16T15:01:53Z,b@example.com
 ```
 
-`last_stop` is the newest `instances.stop` or `StopInstance` audit log for that instance. The log may be from a user or from the notebooks service account. The instance is included only when it is still stopped and that stop is at least `STALE_DAYS` old. `STALE_DAYS` comes from `.env` at deploy time and defaults to 60. Owner is the instance owner email when the API returns one, otherwise the account that created the workbench.
+The first table is every workbench and its newest `instances.stop` or `StopInstance` audit log. The log may be from a user or from the notebooks service account. After the `must be deleted workbenches:` row, the file lists workbenches that are still stopped and whose last stop is at least `STALE_DAYS` old. `STALE_DAYS` comes from `.env` at deploy time and defaults to 60. Owner is the instance owner email when the API returns one, otherwise the account that created the workbench.
 
 Each run writes a new object, for example `gs://BUCKET/workbenches/unused-workbenches-20261130T134200Z.csv`. An empty result still uploads a file that contains only the header.
 

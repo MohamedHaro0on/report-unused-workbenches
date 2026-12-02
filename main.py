@@ -1,8 +1,8 @@
 """Report Vertex AI Workbench instances that have been stopped for STALE_DAYS.
 
-Lists every Workbench instance in the project, keeps the ones that are stopped
-and whose newest stop audit log is at least STALE_DAYS old, and writes a CSV
-to Cloud Storage with:
+Lists every Workbench instance with its newest stop audit log, then lists
+the ones that must be deleted: still stopped, with that stop at least
+STALE_DAYS old and no later start. The CSV contains:
 
     name, last_stop, owner
 
@@ -120,35 +120,43 @@ def latest_stop_times(project_id: str, instance_ids: list[str]) -> dict[str, dat
     return stops
 
 
-def select_stopped_workbenches(instances, stops: dict[str, datetime], cutoff: datetime) -> list[dict]:
-    """Keep stopped workbenches whose last stop log is on or before cutoff."""
+def workbench_rows(instances, stops: dict[str, datetime]) -> list[dict]:
     rows = []
     for instance in instances:
-        if not is_stopped(instance):
-            continue
         name = instance_display_name(instance.name)
         stopped_at = stops.get(name)
-        if stopped_at is None or stopped_at > cutoff:
-            continue
         rows.append(
             {
                 "name": name,
-                "last_stop": stopped_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "last_stop": "" if stopped_at is None else stopped_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "owner": instance_owner(instance),
-                "_sort": stopped_at,
+                "_stopped": is_stopped(instance),
+                "_stopped_at": stopped_at,
             }
         )
-    rows.sort(key=lambda row: row["_sort"])
-    for row in rows:
-        del row["_sort"]
+    rows.sort(key=lambda row: (row["_stopped_at"] is None, row["_stopped_at"] or row["name"], row["name"]))
     return rows
 
 
-def render_csv(rows: list[dict]) -> str:
+def must_delete_rows(rows: list[dict], cutoff: datetime) -> list[dict]:
+    """Stopped workbenches whose newest stop is on or before cutoff."""
+    return [
+        row
+        for row in rows
+        if row["_stopped"] and row["_stopped_at"] is not None and row["_stopped_at"] <= cutoff
+    ]
+
+
+def render_csv(all_rows: list[dict], delete_rows: list[dict]) -> str:
     buffer = io.StringIO()
-    writer = csv.DictWriter(buffer, fieldnames=CSV_HEADER, lineterminator="\n")
-    writer.writeheader()
-    writer.writerows(rows)
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(CSV_HEADER)
+    for row in all_rows:
+        writer.writerow([row["name"], row["last_stop"], row["owner"]])
+    writer.writerow(["must be deleted workbenches:"])
+    writer.writerow(CSV_HEADER)
+    for row in delete_rows:
+        writer.writerow([row["name"], row["last_stop"], row["owner"]])
     return buffer.getvalue()
 
 
@@ -169,19 +177,18 @@ def build_report(project_id: str, bucket_name: str, stale_days: int, now: dateti
     now = as_utc(now or datetime.now(timezone.utc))
     cutoff = now - timedelta(days=stale_days)
     instances = list(list_workbenches(project_id))
-    stopped_ids = [
-        instance_display_name(instance.name) for instance in instances if is_stopped(instance)
-    ]
-    stops = latest_stop_times(project_id, stopped_ids)
-    rows = select_stopped_workbenches(instances, stops, cutoff)
+    instance_ids = [instance_display_name(instance.name) for instance in instances]
+    stops = latest_stop_times(project_id, instance_ids)
+    all_rows = workbench_rows(instances, stops)
+    delete_rows = must_delete_rows(all_rows, cutoff)
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     object_name = f"workbenches/unused-workbenches-{stamp}.csv"
-    uri = upload_csv(bucket_name, object_name, render_csv(rows))
+    uri = upload_csv(bucket_name, object_name, render_csv(all_rows, delete_rows))
     return {
         "bucket": bucket_name,
         "object": object_name,
         "uri": uri,
-        "workbench_count": len(rows),
+        "workbench_count": len(delete_rows),
         "scanned_count": len(instances),
         "cutoff": cutoff.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "stale_days": stale_days,
