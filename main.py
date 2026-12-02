@@ -15,17 +15,42 @@ import csv
 import io
 import logging
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import functions_framework
+from dotenv import dotenv_values
 from dotenv import load_dotenv
 from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import logging_v2
 from google.cloud import notebooks_v2
 from google.cloud import storage
 
-load_dotenv(Path(__file__).resolve().parent / ".env")
+_ENV_FILE = Path(__file__).resolve().parent / ".env"
+# Command Prompt leaves these in place when the name was not expanded at deploy time.
+_UNEXPANDED = re.compile(r"^%[A-Za-z_][A-Za-z0-9_]*%$|^\${[A-Za-z_][A-Za-z0-9_]*}$")
+
+
+def _unexpanded(value: str) -> bool:
+    return bool(_UNEXPANDED.match(value.strip()))
+
+
+def _load_env_file() -> None:
+    """Load .env, and let it replace deploy values that are still %NAME% or ${NAME}."""
+    load_dotenv(_ENV_FILE, override=False)
+    if not _ENV_FILE.is_file():
+        return
+    for key, value in dotenv_values(_ENV_FILE).items():
+        if not key or value is None:
+            continue
+        current = os.environ.get(key, "").strip()
+        if current and not _unexpanded(current):
+            continue
+        os.environ[key] = value
+
+
+_load_env_file()
 
 logger = logging.getLogger(__name__)
 
@@ -158,13 +183,26 @@ def build_report(project_id: str, bucket_name: str, stale_days: int, now: dateti
 
 
 def _setting(name: str) -> str:
-    return os.environ.get(name, "").strip()
+    value = os.environ.get(name, "").strip()
+    if _unexpanded(value):
+        return ""
+    return value
+
+
+def _stale_days() -> int:
+    days = _setting("STALE_DAYS")
+    if days:
+        return int(days)
+    months = _setting("STALE_MONTHS")
+    if months:
+        return int(months) * 30
+    return DEFAULT_STALE_DAYS
 
 
 def _settings() -> tuple[str, str, int]:
     project_id = _setting("PROJECT_ID") or _setting("GOOGLE_CLOUD_PROJECT")
-    bucket_name = _setting("BUCKET_NAME")
-    stale_days = int(_setting("STALE_DAYS") or DEFAULT_STALE_DAYS)
+    bucket_name = _setting("BUCKET_NAME") or _setting("BUKET_NAME")
+    stale_days = _stale_days()
     if not project_id:
         raise ValueError("PROJECT_ID or GOOGLE_CLOUD_PROJECT must be set")
     if not bucket_name:

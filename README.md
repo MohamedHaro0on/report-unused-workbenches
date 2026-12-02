@@ -55,7 +55,7 @@ gcloud builds worker-pools list --project="${PROJECT_ID}" --region="${REGION}"
 
 `EGRESS_SETTINGS` is `private-ranges-only` or `all`. `INGRESS_SETTINGS` is `all`, `internal-only`, or `internal-and-gclb`. Use only a value the policy lists.
 
-The function loads `.env` from the same directory as `main.py` on startup. That file is uploaded with the function source and is not committed. `PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`, `BUCKET_NAME`, and `STALE_DAYS` are read from it. A variable already set in the environment is left as it is.
+The function loads `.env` from the same directory as `main.py` on startup. That file is uploaded with the function source and is not committed. `PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`, `BUCKET_NAME`, and `STALE_DAYS` are read from it. `BUKET_NAME` is accepted as `BUCKET_NAME`, and `STALE_MONTHS` is accepted as that many 30-day periods when `STALE_DAYS` is absent. A value left as `%NAME%` or `${NAME}` by the deploy command is ignored, and the `.env` value is used.
 
 ## Deploy
 
