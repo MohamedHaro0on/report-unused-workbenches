@@ -16,6 +16,7 @@ import io
 import logging
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -56,12 +57,7 @@ logger = logging.getLogger(__name__)
 
 CSV_HEADER = ("name", "last_stop", "owner")
 DEFAULT_STALE_DAYS = 60
-# Admin Activity logs are retained for 400 days.
-LOG_LOOKBACK_DAYS = 400
-STOP_FILTER = (
-    '(protoPayload.methodName:"instances.stop" OR protoPayload.methodName:"StopInstance")'
-    ' AND protoPayload.resourceName:"/instances/"'
-)
+STOP_METHODS = '(protoPayload.methodName:"instances.stop" OR protoPayload.methodName:"StopInstance")'
 
 
 def as_utc(value: datetime) -> datetime:
@@ -90,30 +86,37 @@ def is_stopped(instance) -> bool:
     return getattr(state, "name", "") == "STOPPED"
 
 
-def stop_resource_name(entry) -> str:
-    payload = entry.payload
-    if isinstance(payload, dict):
-        return payload.get("resourceName") or payload.get("resource_name") or ""
-    resource_name = getattr(payload, "resource_name", None)
-    if resource_name:
-        return resource_name
-    proto = entry.to_api_repr().get("protoPayload") or {}
-    return proto.get("resourceName", "")
-
-
-def latest_stop_times(project_id: str, now: datetime) -> dict[str, datetime]:
-    """Newest stop audit log per instance id, searched across the log retention window."""
-    window_start = now - timedelta(days=LOG_LOOKBACK_DAYS)
+def latest_stop_for_instance(client, instance_id: str) -> tuple[str, datetime | None]:
+    """One indexed lookup for the newest stop of a single instance."""
     log_filter = (
-        f'{STOP_FILTER} AND timestamp>="{window_start.strftime("%Y-%m-%dT%H:%M:%SZ")}"'
+        f'{STOP_METHODS} AND protoPayload.resourceName=~"/instances/{re.escape(instance_id)}$"'
     )
+    entries = client.list_entries(
+        filter_=log_filter,
+        order_by=logging_v2.DESCENDING,
+        page_size=1,
+    )
+    entry = next(iter(entries), None)
+    if entry is None or entry.timestamp is None:
+        return instance_id, None
+    return instance_id, as_utc(entry.timestamp)
+
+
+def latest_stop_times(project_id: str, instance_ids: list[str]) -> dict[str, datetime]:
+    if not instance_ids:
+        return {}
     client = logging_v2.Client(project=project_id)
     stops: dict[str, datetime] = {}
-    for entry in client.list_entries(filter_=log_filter, order_by=logging_v2.DESCENDING, page_size=1000):
-        instance_id = instance_display_name(stop_resource_name(entry))
-        if not instance_id or instance_id in stops or entry.timestamp is None:
-            continue
-        stops[instance_id] = as_utc(entry.timestamp)
+    workers = min(8, len(instance_ids))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [
+            pool.submit(latest_stop_for_instance, client, instance_id)
+            for instance_id in instance_ids
+        ]
+        for future in futures:
+            instance_id, stopped_at = future.result()
+            if stopped_at is not None:
+                stops[instance_id] = stopped_at
     return stops
 
 
@@ -166,7 +169,10 @@ def build_report(project_id: str, bucket_name: str, stale_days: int, now: dateti
     now = as_utc(now or datetime.now(timezone.utc))
     cutoff = now - timedelta(days=stale_days)
     instances = list(list_workbenches(project_id))
-    stops = latest_stop_times(project_id, now)
+    stopped_ids = [
+        instance_display_name(instance.name) for instance in instances if is_stopped(instance)
+    ]
+    stops = latest_stop_times(project_id, stopped_ids)
     rows = select_stopped_workbenches(instances, stops, cutoff)
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     object_name = f"workbenches/unused-workbenches-{stamp}.csv"
