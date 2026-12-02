@@ -1,28 +1,26 @@
-"""Report Vertex AI Workbench instances that have been stopped for STALE_DAYS.
+"""Report Vertex AI Workbench instances and how long each has been stopped.
 
-Lists every Workbench instance with its newest stop audit log, then lists
-the ones that must be deleted. A candidate is still stopped, and neither a
-stop nor a start was logged inside STALE_DAYS. A missing log counts: the
-power change is older than the retained window. The CSV contains two titled
-sections. The first is titled "workbenches found in the project." and lists
-every instance. The second is titled "must be deleted workbenches:" and
-lists the deletion candidates.
-Columns are:
+Lists every Workbench instance with its newest stop audit log. The workbook
+is titled "workbenches found in the project." Columns are:
 
     name, last_stop, days_stopped, owner
 
+A days_stopped value greater than STALE_DAYS is written in bold red.
 The stop time comes from Cloud Audit Logs (instances.stop or StopInstance),
 including stops made by a user and by the notebooks service account.
 Owner is instanceOwners when the API returns it, otherwise the creator email.
 """
 
-import csv
 import io
 import logging
 import os
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 
 import functions_framework
 from dotenv import dotenv_values
@@ -59,7 +57,9 @@ _load_env_file()
 
 logger = logging.getLogger(__name__)
 
-CSV_HEADER = ("name", "last_stop", "days_stopped", "owner")
+SHEET_TITLE = "workbenches found in the project."
+SHEET_HEADERS = ("name", "last_stop", "days_stopped", "owner")
+XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 DEFAULT_STALE_DAYS = 60
 # Admin Activity logs are kept for about 400 days. The logging client searches
 # only the last 24 hours unless the filter itself contains a timestamp.
@@ -238,38 +238,108 @@ def workbench_rows(
     return rows
 
 
-def _older_than_cutoff(happened_at: datetime | None, cutoff: datetime) -> bool:
-    """No log, or a log on or before cutoff, means nothing happened inside the window."""
-    return happened_at is None or happened_at <= cutoff
+def exceeds_stale_days(value: str, stale_days: int) -> bool:
+    """True when the displayed stop age is greater than STALE_DAYS."""
+    text = value.strip()
+    if not text:
+        return False
+    if text.endswith("+"):
+        return int(text[:-1]) > stale_days
+    return int(text) > stale_days
 
 
-def must_delete_rows(rows: list[dict], cutoff: datetime) -> list[dict]:
-    """Stopped workbenches with no start and no stop inside the stale window.
-
-    A missing stop log is included. The instance is still stopped, and no start
-    was logged inside the window either, so the last power change is older than
-    STALE_DAYS.
-    """
-    return [
-        row
-        for row in rows
-        if row["_stopped"]
-        and _older_than_cutoff(row["_stopped_at"], cutoff)
-        and _older_than_cutoff(row["_started_at"], cutoff)
-    ]
+def _days_cell_value(value: str):
+    if not value or value.endswith("+"):
+        return value
+    return int(value)
 
 
-def render_csv(all_rows: list[dict], delete_rows: list[dict]) -> str:
-    buffer = io.StringIO()
-    writer = csv.writer(buffer, lineterminator="\n")
-    writer.writerow(["workbenches found in the project."])
-    writer.writerow(CSV_HEADER)
-    for row in all_rows:
-        writer.writerow([row["name"], row["last_stop"], row["days_stopped"], row["owner"]])
-    writer.writerow(["must be deleted workbenches:"])
-    writer.writerow(CSV_HEADER)
-    for row in delete_rows:
-        writer.writerow([row["name"], row["last_stop"], row["days_stopped"], row["owner"]])
+def render_workbook(rows: list[dict], stale_days: int) -> bytes:
+    """One styled sheet of every workbench. Over-limit day counts are bold red."""
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Workbenches"
+
+    title_fill = PatternFill("solid", fgColor="154360")
+    header_fill = PatternFill("solid", fgColor="1F4E79")
+    band_fill = PatternFill("solid", fgColor="EAF2F8")
+    plain_fill = PatternFill("solid", fgColor="FFFFFF")
+    alert_fill = PatternFill("solid", fgColor="F4CCCC")
+    line = Side(style="thin", color="BFBFBF")
+    border = Border(left=line, right=line, top=line, bottom=line)
+    title_font = Font(name="Calibri", bold=True, size=16, color="FFFFFF")
+    header_font = Font(name="Calibri", bold=True, size=12, color="FFFFFF")
+    body_font = Font(name="Calibri", size=11, color="1C2833")
+    alert_font = Font(name="Calibri", bold=True, size=11, color="C00000")
+    center = Alignment(horizontal="center", vertical="center")
+    left = Alignment(horizontal="left", vertical="center")
+
+    last_column = len(SHEET_HEADERS)
+    sheet.merge_cells(start_row=1, start_column=1, end_row=1, end_column=last_column)
+    title = sheet.cell(1, 1, SHEET_TITLE)
+    title.font = title_font
+    title.fill = title_fill
+    title.alignment = center
+    for column in range(1, last_column + 1):
+        cell = sheet.cell(1, column)
+        cell.fill = title_fill
+        cell.border = border
+        cell.alignment = center
+    sheet.row_dimensions[1].height = 28
+
+    for column, header in enumerate(SHEET_HEADERS, start=1):
+        cell = sheet.cell(2, column, header)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = center
+        cell.border = border
+    sheet.row_dimensions[2].height = 22
+
+    for offset, row in enumerate(rows):
+        excel_row = offset + 3
+        values = (
+            row["name"],
+            row["last_stop"],
+            _days_cell_value(row["days_stopped"]),
+            row["owner"],
+        )
+        band = band_fill if offset % 2 else plain_fill
+        over_limit = exceeds_stale_days(row["days_stopped"], stale_days)
+        for column, value in enumerate(values, start=1):
+            cell = sheet.cell(excel_row, column, value)
+            cell.border = border
+            cell.alignment = center if column in (2, 3) else left
+            if column == 3 and over_limit:
+                cell.font = alert_font
+                cell.fill = alert_fill
+            else:
+                cell.font = body_font
+                cell.fill = band
+        sheet.row_dimensions[excel_row].height = 20
+
+    widths = (32, 26, 16, 42)
+    for column, width in enumerate(widths, start=1):
+        sheet.column_dimensions[get_column_letter(column)].width = width
+
+    last_row = max(2, 2 + len(rows))
+    sheet.auto_filter.ref = f"A2:{get_column_letter(last_column)}{last_row}"
+    sheet.freeze_panes = "A3"
+    sheet.page_setup.orientation = "landscape"
+    sheet.page_setup.fitToPage = True
+    sheet.page_setup.fitToWidth = 1
+    sheet.page_setup.fitToHeight = 0
+    sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
+    sheet.page_setup.horizontalCentered = True
+    sheet.print_title_rows = "1:2"
+    sheet.page_margins.left = 0.5
+    sheet.page_margins.right = 0.5
+    sheet.sheet_properties.tabColor = "1F4E79"
+    sheet.sheet_view.showGridLines = False
+    sheet.sheet_view.zoomScale = 120
+    sheet.oddHeader.left.text = SHEET_TITLE
+
+    buffer = io.BytesIO()
+    workbook.save(buffer)
     return buffer.getvalue()
 
 
@@ -279,10 +349,10 @@ def list_workbenches(project_id: str):
     return client.list_instances(parent=parent)
 
 
-def upload_csv(bucket_name: str, object_name: str, contents: str) -> str:
+def upload_workbook(bucket_name: str, object_name: str, contents: bytes) -> str:
     client = storage.Client()
     blob = client.bucket(bucket_name).blob(object_name)
-    blob.upload_from_string(contents, content_type="text/csv")
+    blob.upload_from_string(contents, content_type=XLSX_CONTENT_TYPE)
     return f"gs://{bucket_name}/{object_name}"
 
 
@@ -293,15 +363,15 @@ def build_report(project_id: str, bucket_name: str, stale_days: int, now: dateti
     instance_ids = [instance_display_name(instance.name) for instance in instances]
     stops, starts = latest_power_times(project_id, instance_ids, now)
     all_rows = workbench_rows(instances, stops, starts, now)
-    delete_rows = must_delete_rows(all_rows, cutoff)
+    stale_rows = [row for row in all_rows if exceeds_stale_days(row["days_stopped"], stale_days)]
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
-    object_name = f"workbenches/unused-workbenches-{stamp}.csv"
-    uri = upload_csv(bucket_name, object_name, render_csv(all_rows, delete_rows))
+    object_name = f"workbenches/unused-workbenches-{stamp}.xlsx"
+    uri = upload_workbook(bucket_name, object_name, render_workbook(all_rows, stale_days))
     return {
         "bucket": bucket_name,
         "object": object_name,
         "uri": uri,
-        "workbench_count": len(delete_rows),
+        "workbench_count": len(stale_rows),
         "scanned_count": len(instances),
         "cutoff": cutoff.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "stale_days": stale_days,

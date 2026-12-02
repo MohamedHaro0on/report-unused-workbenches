@@ -1,28 +1,23 @@
 # Report unused workbenches
 
-HTTP Cloud Function that lists every Vertex AI Workbench instance in a Google Cloud project, keeps the ones that are stopped and whose last stop is at least `STALE_DAYS` old, and writes a CSV to Cloud Storage.
+HTTP Cloud Function that lists every Vertex AI Workbench instance in a Google Cloud project and writes a styled Excel workbook to Cloud Storage.
 
-The CSV columns are:
+The workbook has one sheet, titled `workbenches found in the project.` The columns are `name`, `last_stop`, `days_stopped`, and `owner`. The title and column headers are bold with a dark background. Every cell has a border, and the data rows alternate a light fill. When `days_stopped` is greater than `STALE_DAYS`, that value is bold red on a light red background.
 
-```csv
-workbenches found in the project.
-name,last_stop,days_stopped,owner
-running-nb,2026-11-20T08:15:00Z,12,a@example.com
-vruushali-24,2026-03-16T15:01:53Z,260,b@example.com
-must be deleted workbenches:
-name,last_stop,days_stopped,owner
-vruushali-24,2026-03-16T15:01:53Z,260,b@example.com
-```
+| name | last_stop | days_stopped | owner |
+| --- | --- | --- | --- |
+| running-nb | 2026-11-20T08:15:00Z | 12 | a@example.com |
+| vruushali-24 | 2026-03-16T15:01:53Z | 260 | b@example.com |
 
-The first table is every workbench and its newest `instances.stop` or `StopInstance` audit log. One Cloud Logging query asks for the stop and start rows of every workbench over the last 400 days, newest first, and the function keeps the first stop and the first start for each name. The filter includes a `timestamp` bound. Without that word, the Logging client searches only the last 24 hours, which leaves `last_stop` blank for every older stop. The log may be from a user or from the notebooks service account. `last_stop` is empty only when that 400-day query returns no stop row for that instance. `days_stopped` is the number of whole days from that stop until the report runs, and it is filled only while the workbench is still stopped. A value of `400+` means the workbench is stopped and neither a stop nor a start was found in the retained logs, so it has been stopped for at least 400 days. A running workbench leaves `days_stopped` empty. After the `must be deleted workbenches:` row, the file lists workbenches that are still stopped and had neither a stop nor a start inside `STALE_DAYS`. A missing stop log is included when there is also no start log in that window: the instance has been stopped for at least that long. A stop or start newer than the cutoff keeps the workbench off the delete list. `STALE_DAYS` comes from `.env` at deploy time and defaults to 60. Owner is the instance owner email when the API returns one, otherwise the account that created the workbench. The dates in the example above are sample values. `2026-03-16T15:01:53Z` matches one real stop log that was checked earlier; the other timestamp is only an illustration.
+The table is every workbench and its newest `instances.stop` or `StopInstance` audit log. One Cloud Logging query asks for the stop and start rows of every workbench over the last 400 days, newest first, and the function keeps the first stop and the first start for each name. The filter includes a `timestamp` bound. Without that word, the Logging client searches only the last 24 hours, which leaves `last_stop` blank for every older stop. The log may be from a user or from the notebooks service account. `last_stop` is empty only when that 400-day query returns no stop row for that instance. `days_stopped` is the number of whole days from that stop until the report runs, and it is filled only while the workbench is still stopped. A value of `400+` means the workbench is stopped and neither a stop nor a start was found in the retained logs, so it has been stopped for at least 400 days. A running workbench leaves `days_stopped` empty. `STALE_DAYS` comes from `.env` at deploy time and defaults to 60. With that default, `260` and `400+` are shown in bold red, and `12` stays in the normal style. Owner is the instance owner email when the API returns one, otherwise the account that created the workbench. The dates in the example above are sample values. `2026-03-16T15:01:53Z` matches one real stop log that was checked earlier; the other timestamp is only an illustration.
 
-Each run writes a new object, for example `gs://BUCKET/workbenches/unused-workbenches-20261130T134200Z.csv`. A project with no workbenches still uploads a file that contains both titles and both headers.
+Each run writes a new object, for example `gs://BUCKET/workbenches/unused-workbenches-20261130T134200Z.xlsx`. A project with no workbenches still uploads a workbook that contains the title and the header row.
 
 ## What you need
 
 - A Google Cloud project with billing enabled
 - `gcloud` authenticated against that project
-- A Cloud Storage bucket for the CSV
+- A Cloud Storage bucket for the workbook
 - A service account that can list workbenches and create objects in that bucket:
   - `roles/notebooks.viewer` on the project
   - `roles/logging.viewer` on the project
@@ -143,8 +138,8 @@ The local server reads `.env` from this directory. Open `http://localhost:8080`.
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `BUCKET_NAME` | yes | | Cloud Storage bucket that receives the CSV |
-| `STALE_DAYS` | no | `60` | List stopped workbenches whose last stop is at least this many days old |
+| `BUCKET_NAME` | yes | | Cloud Storage bucket that receives the workbook |
+| `STALE_DAYS` | no | `60` | `days_stopped` above this number is shown in bold red |
 | `PROJECT_ID` | no | `GOOGLE_CLOUD_PROJECT` | Project whose workbenches are listed |
 | `GOOGLE_CLOUD_PROJECT` | no | set by Cloud Functions | Used when `PROJECT_ID` is empty |
 | `REGION` | yes, for deploy | | Region for the function and Cloud Scheduler, such as `us-central1` |
