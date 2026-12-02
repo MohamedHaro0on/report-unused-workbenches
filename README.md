@@ -14,7 +14,7 @@ name,last_stop,owner
 vruushali-24,2026-03-16T15:01:53Z,b@example.com
 ```
 
-The first table is every workbench and its newest `instances.stop` or `StopInstance` audit log. The log may be from a user or from the notebooks service account. After the `must be deleted workbenches:` row, the file lists workbenches that are still stopped and whose last stop is at least `STALE_DAYS` old. `STALE_DAYS` comes from `.env` at deploy time and defaults to 60. Owner is the instance owner email when the API returns one, otherwise the account that created the workbench. The dates in the example above are sample values. `2026-03-16T15:01:53Z` matches one real stop log that was checked earlier; the other timestamp is only an illustration.
+The first table is every workbench and its newest `instances.stop` or `StopInstance` audit log. One Cloud Logging query asks for the stop and start rows of every workbench over the last 400 days, newest first, and the function keeps the first stop and the first start for each name. The filter includes a `timestamp` bound. Without that word, the Logging client searches only the last 24 hours, which leaves `last_stop` blank for every older stop. The log may be from a user or from the notebooks service account. `last_stop` is empty only when that 400-day query returns no stop row for that instance. After the `must be deleted workbenches:` row, the file lists workbenches that are still stopped and had neither a stop nor a start inside `STALE_DAYS`. A missing stop log is included when there is also no start log in that window: the instance has been stopped for at least that long. A stop or start newer than the cutoff keeps the workbench off the delete list. `STALE_DAYS` comes from `.env` at deploy time and defaults to 60. Owner is the instance owner email when the API returns one, otherwise the account that created the workbench. The dates in the example above are sample values. `2026-03-16T15:01:53Z` matches one real stop log that was checked earlier; the other timestamp is only an illustration.
 
 Each run writes a new object, for example `gs://BUCKET/workbenches/unused-workbenches-20261130T134200Z.csv`. A project with no workbenches still uploads a file that contains both titles and both headers.
 
@@ -94,7 +94,13 @@ gcloud functions deploy report-unused-workbenches \
   --clear-env-vars
 ```
 
-`--no-gen2` deploys a 1st gen function. The VPC, ingress, egress, and worker-pool flags are required by the organization policy on this project. Do not pass `--set-env-vars` with `%BUCKET_NAME%` or `${BUCKET_NAME}`. Command Prompt stores that text as the value. `--clear-env-vars` removes those values from a previous deploy. The function reads `PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`, `BUCKET_NAME`, and `STALE_DAYS` from the `.env` file in this directory.
+`--no-gen2` deploys a 1st gen function. `--timeout=540s` is required. Without it the console stays at the default of 60 seconds, and Cloud Functions ends the run with `Function execution took 59999 ms, finished with status: 'timeout'`. 540 seconds is the longest a 1st gen function can run. The VPC, ingress, egress, and worker-pool flags are required by the organization policy on this project. Do not pass `--set-env-vars` with `%BUCKET_NAME%` or `${BUCKET_NAME}`. Command Prompt stores that text as the value. `--clear-env-vars` removes those values from a previous deploy. The function reads `PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`, `BUCKET_NAME`, and `STALE_DAYS` from the `.env` file in this directory.
+
+On Windows Command Prompt, from the directory that contains `.env`, the same deploy is:
+
+```bat
+gcloud functions deploy report-unused-workbenches --no-gen2 --runtime=python312 --region=europe-west1 --source=. --entry-point=report_unused_workbenches --trigger-http --no-allow-unauthenticated --service-account=1054229970714-compute@developer.gserviceaccount.com --vpc-connector=cloudrun-vpc-connector --egress-settings=private-ranges-only --ingress-settings=internal-and-gclb --build-worker-pool=projects/vf-grp-aib-dev-dna-sbx-alpha/locations/europe-west1/workerPools/workerpool --build-service-account=projects/vf-grp-aib-dev-dna-sbx-alpha/serviceAccounts/1054229970714-compute@developer.gserviceaccount.com --timeout=540s --clear-env-vars
+```
 
 ## Run it
 

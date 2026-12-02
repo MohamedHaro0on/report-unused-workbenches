@@ -1,10 +1,12 @@
 """Report Vertex AI Workbench instances that have been stopped for STALE_DAYS.
 
 Lists every Workbench instance with its newest stop audit log, then lists
-the ones that must be deleted: still stopped, with that stop at least
-STALE_DAYS old and no later start. The CSV contains two titled sections. The first is titled
-"workbenches found in the project." and lists every instance. The second
-is titled "must be deleted workbenches:" and lists the deletion candidates.
+the ones that must be deleted. A candidate is still stopped, and neither a
+stop nor a start was logged inside STALE_DAYS. A missing log counts: the
+power change is older than the retained window. The CSV contains two titled
+sections. The first is titled "workbenches found in the project." and lists
+every instance. The second is titled "must be deleted workbenches:" and
+lists the deletion candidates.
 Columns are:
 
     name, last_stop, owner
@@ -19,7 +21,6 @@ import io
 import logging
 import os
 import re
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -60,7 +61,11 @@ logger = logging.getLogger(__name__)
 
 CSV_HEADER = ("name", "last_stop", "owner")
 DEFAULT_STALE_DAYS = 60
+# Admin Activity logs are kept for about 400 days. The logging client searches
+# only the last 24 hours unless the filter itself contains a timestamp.
+LOG_LOOKBACK_DAYS = 400
 STOP_METHODS = '(protoPayload.methodName:"instances.stop" OR protoPayload.methodName:"StopInstance")'
+START_METHODS = '(protoPayload.methodName:"instances.start" OR protoPayload.methodName:"StartInstance")'
 
 
 def as_utc(value: datetime) -> datetime:
@@ -89,41 +94,109 @@ def is_stopped(instance) -> bool:
     return getattr(state, "name", "") == "STOPPED"
 
 
-def latest_stop_for_instance(client, instance_id: str) -> tuple[str, datetime | None]:
-    """One indexed lookup for the newest stop of a single instance."""
+_INSTANCE_IN_RESOURCE = re.compile(r"/instances/([^/]+)")
+
+
+def _payload_dict(entry) -> dict:
+    payload = getattr(entry, "payload", None)
+    if isinstance(payload, dict):
+        return payload
+    if payload is not None and hasattr(payload, "items"):
+        return dict(payload)
+    if hasattr(entry, "to_api_repr"):
+        proto = entry.to_api_repr().get("protoPayload") or {}
+        if isinstance(proto, dict):
+            return proto
+    return {}
+
+
+def _payload_field(payload: dict, *names: str) -> str:
+    for name in names:
+        value = payload.get(name)
+        if value:
+            return str(value)
+    return ""
+
+
+def _event_kind(method_name: str) -> str | None:
+    if "StopInstance" in method_name or "instances.stop" in method_name:
+        return "stop"
+    if "StartInstance" in method_name or "instances.start" in method_name:
+        return "start"
+    return None
+
+
+def instance_id_from_resource(resource_name: str, known: set[str]) -> str | None:
+    """Return the workbench id when the audit resource names one of the known instances."""
+    found = None
+    for match in _INSTANCE_IN_RESOURCE.finditer(resource_name or ""):
+        candidate = match.group(1)
+        if candidate in known:
+            found = candidate
+    return found
+
+
+def log_time_filter(now: datetime | None = None) -> str:
+    """Return a timestamp bound so the client does not default to the last 24 hours."""
+    start = as_utc(now or datetime.now(timezone.utc)) - timedelta(days=LOG_LOOKBACK_DAYS)
+    return f'timestamp>="{start.strftime("%Y-%m-%dT%H:%M:%SZ")}"'
+
+
+def _resource_filter(instance_ids: list[str]) -> str:
+    parts = [f'protoPayload.resourceName:"/instances/{instance_id}"' for instance_id in instance_ids]
+    return "(" + " OR ".join(parts) + ")"
+
+
+def collect_power_times(entries, instance_ids: list[str]) -> tuple[dict[str, datetime], dict[str, datetime]]:
+    """Keep the newest stop and start. Entries must already be newest first."""
+    known = set(instance_ids)
+    need_stop = set(known)
+    need_start = set(known)
+    stops: dict[str, datetime] = {}
+    starts: dict[str, datetime] = {}
+    for entry in entries:
+        if not need_stop and not need_start:
+            break
+        if getattr(entry, "timestamp", None) is None:
+            continue
+        payload = _payload_dict(entry)
+        instance_id = instance_id_from_resource(
+            _payload_field(payload, "resourceName", "resource_name"),
+            known,
+        )
+        if instance_id is None:
+            continue
+        kind = _event_kind(_payload_field(payload, "methodName", "method_name"))
+        happened_at = as_utc(entry.timestamp)
+        if kind == "stop" and instance_id in need_stop:
+            stops[instance_id] = happened_at
+            need_stop.remove(instance_id)
+        elif kind == "start" and instance_id in need_start:
+            starts[instance_id] = happened_at
+            need_start.remove(instance_id)
+    return stops, starts
+
+
+def latest_power_times(
+    project_id: str, instance_ids: list[str], now: datetime | None = None
+) -> tuple[dict[str, datetime], dict[str, datetime]]:
+    """One Logging query for every workbench. Google returns the matching audit rows."""
+    if not instance_ids:
+        return {}, {}
     log_filter = (
-        f'{STOP_METHODS} AND protoPayload.resourceName=~"/instances/{re.escape(instance_id)}$"'
+        f"({STOP_METHODS} OR {START_METHODS}) AND {_resource_filter(instance_ids)} "
+        f"AND {log_time_filter(now)}"
     )
+    client = logging_v2.Client(project=project_id)
     entries = client.list_entries(
         filter_=log_filter,
         order_by=logging_v2.DESCENDING,
-        page_size=1,
+        page_size=1000,
     )
-    entry = next(iter(entries), None)
-    if entry is None or entry.timestamp is None:
-        return instance_id, None
-    return instance_id, as_utc(entry.timestamp)
+    return collect_power_times(entries, instance_ids)
 
 
-def latest_stop_times(project_id: str, instance_ids: list[str]) -> dict[str, datetime]:
-    if not instance_ids:
-        return {}
-    client = logging_v2.Client(project=project_id)
-    stops: dict[str, datetime] = {}
-    workers = min(8, len(instance_ids))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [
-            pool.submit(latest_stop_for_instance, client, instance_id)
-            for instance_id in instance_ids
-        ]
-        for future in futures:
-            instance_id, stopped_at = future.result()
-            if stopped_at is not None:
-                stops[instance_id] = stopped_at
-    return stops
-
-
-def workbench_rows(instances, stops: dict[str, datetime]) -> list[dict]:
+def workbench_rows(instances, stops: dict[str, datetime], starts: dict[str, datetime]) -> list[dict]:
     rows = []
     for instance in instances:
         name = instance_display_name(instance.name)
@@ -135,18 +208,31 @@ def workbench_rows(instances, stops: dict[str, datetime]) -> list[dict]:
                 "owner": instance_owner(instance),
                 "_stopped": is_stopped(instance),
                 "_stopped_at": stopped_at,
+                "_started_at": starts.get(name),
             }
         )
     rows.sort(key=lambda row: (row["_stopped_at"] is None, row["_stopped_at"] or row["name"], row["name"]))
     return rows
 
 
+def _older_than_cutoff(happened_at: datetime | None, cutoff: datetime) -> bool:
+    """No log, or a log on or before cutoff, means nothing happened inside the window."""
+    return happened_at is None or happened_at <= cutoff
+
+
 def must_delete_rows(rows: list[dict], cutoff: datetime) -> list[dict]:
-    """Stopped workbenches whose newest stop is on or before cutoff."""
+    """Stopped workbenches with no start and no stop inside the stale window.
+
+    A missing stop log is included. The instance is still stopped, and no start
+    was logged inside the window either, so the last power change is older than
+    STALE_DAYS.
+    """
     return [
         row
         for row in rows
-        if row["_stopped"] and row["_stopped_at"] is not None and row["_stopped_at"] <= cutoff
+        if row["_stopped"]
+        and _older_than_cutoff(row["_stopped_at"], cutoff)
+        and _older_than_cutoff(row["_started_at"], cutoff)
     ]
 
 
@@ -182,8 +268,8 @@ def build_report(project_id: str, bucket_name: str, stale_days: int, now: dateti
     cutoff = now - timedelta(days=stale_days)
     instances = list(list_workbenches(project_id))
     instance_ids = [instance_display_name(instance.name) for instance in instances]
-    stops = latest_stop_times(project_id, instance_ids)
-    all_rows = workbench_rows(instances, stops)
+    stops, starts = latest_power_times(project_id, instance_ids, now)
+    all_rows = workbench_rows(instances, stops, starts)
     delete_rows = must_delete_rows(all_rows, cutoff)
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     object_name = f"workbenches/unused-workbenches-{stamp}.csv"
