@@ -1,15 +1,15 @@
 # Report unused workbenches
 
-HTTP Cloud Function that lists every Vertex AI Workbench instance in a Google Cloud project, keeps the ones last updated at least 60 days ago, and writes a CSV to Cloud Storage.
+HTTP Cloud Function that lists every Vertex AI Workbench instance in a Google Cloud project, keeps the ones that are stopped and whose last stop is at least `STALE_DAYS` old, and writes a CSV to Cloud Storage.
 
 The CSV columns are:
 
 ```csv
-name,last_modified,owner
-old-nb,2026-09-01T00:00:00Z,a@example.com
+name,last_stop,owner
+vruushali-24,2026-03-16T15:01:53Z,a@example.com
 ```
 
-`last_modified` is the instance `updateTime` from the Notebooks API: the last time the workbench resource changed (start, stop, or a configuration change). It is not the last edit inside a notebook file. A workbench is included when that time is at least `STALE_DAYS` old. The default is 60 days. Owner is the instance owner email when the API returns one, otherwise the account that created the workbench.
+`last_stop` is the newest `instances.stop` or `StopInstance` audit log for that instance. The log may be from a user or from the notebooks service account. The instance is included only when it is still stopped and that stop is at least `STALE_DAYS` old. `STALE_DAYS` comes from `.env` at deploy time and defaults to 60. Owner is the instance owner email when the API returns one, otherwise the account that created the workbench.
 
 Each run writes a new object, for example `gs://BUCKET/workbenches/unused-workbenches-20261130T134200Z.csv`. An empty result still uploads a file that contains only the header.
 
@@ -20,6 +20,7 @@ Each run writes a new object, for example `gs://BUCKET/workbenches/unused-workbe
 - A Cloud Storage bucket for the CSV
 - A service account that can list workbenches and create objects in that bucket:
   - `roles/notebooks.viewer` on the project
+  - `roles/logging.viewer` on the project
   - `roles/storage.objectCreator` on the bucket
 
 ## Configure
@@ -40,7 +41,7 @@ EGRESS_SETTINGS=private-ranges-only
 INGRESS_SETTINGS=internal-and-gclb
 ```
 
-`BUCKET_NAME`, `PROJECT_ID`, and `REGION` are required for deploy. `STALE_DAYS` defaults to `60` when it is omitted.
+`BUCKET_NAME`, `PROJECT_ID`, and `REGION` are required for deploy. `STALE_DAYS` defaults to `60` when it is omitted. A stopped workbench is listed when its last stop log is at least that many days old.
 
 This project’s organization policy also requires a VPC connector, an explicit egress setting, an explicit ingress setting, and a Cloud Build worker pool. Read the allowed values, then put them in `.env`:
 
@@ -84,6 +85,7 @@ gcloud functions deploy report-unused-workbenches \
   --ingress-settings="${INGRESS_SETTINGS}" \
   --build-worker-pool="${BUILD_WORKER_POOL}" \
   --build-service-account="${BUILD_SERVICE_ACCOUNT}" \
+  --timeout=540s \
   --set-env-vars="BUCKET_NAME=${BUCKET_NAME},STALE_DAYS=${STALE_DAYS},PROJECT_ID=${PROJECT_ID}"
 ```
 
@@ -131,7 +133,7 @@ The local server reads `.env` from this directory. Open `http://localhost:8080`.
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
 | `BUCKET_NAME` | yes | | Cloud Storage bucket that receives the CSV |
-| `STALE_DAYS` | no | `60` | How many days back the cutoff sits |
+| `STALE_DAYS` | no | `60` | List stopped workbenches whose last stop is at least this many days old |
 | `PROJECT_ID` | no | `GOOGLE_CLOUD_PROJECT` | Project whose workbenches are listed |
 | `GOOGLE_CLOUD_PROJECT` | no | set by Cloud Functions | Used when `PROJECT_ID` is empty |
 | `REGION` | yes, for deploy | | Region for the function and Cloud Scheduler, such as `us-central1` |

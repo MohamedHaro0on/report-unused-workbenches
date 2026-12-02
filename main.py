@@ -1,12 +1,13 @@
-"""Report Vertex AI Workbench instances that have not been updated in 60 days.
+"""Report Vertex AI Workbench instances that have been stopped for STALE_DAYS.
 
-Lists every Workbench instance in the project, keeps those whose update time
-is at least STALE_DAYS old, and writes a CSV to Cloud Storage with:
+Lists every Workbench instance in the project, keeps the ones that are stopped
+and whose newest stop audit log is at least STALE_DAYS old, and writes a CSV
+to Cloud Storage with:
 
-    name, last_modified, owner
+    name, last_stop, owner
 
-"Last modified" is the instance updateTime from the Notebooks API (the last
-time the Workbench resource changed), not the last edit inside a notebook file.
+The stop time comes from Cloud Audit Logs (instances.stop or StopInstance),
+including stops made by a user and by the notebooks service account.
 Owner is instanceOwners when the API returns it, otherwise the creator email.
 """
 
@@ -20,6 +21,7 @@ from pathlib import Path
 import functions_framework
 from dotenv import load_dotenv
 from google.api_core.exceptions import GoogleAPICallError
+from google.cloud import logging_v2
 from google.cloud import notebooks_v2
 from google.cloud import storage
 
@@ -27,8 +29,14 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 
 logger = logging.getLogger(__name__)
 
-CSV_HEADER = ("name", "last_modified", "owner")
+CSV_HEADER = ("name", "last_stop", "owner")
 DEFAULT_STALE_DAYS = 60
+# Admin Activity logs are retained for 400 days.
+LOG_LOOKBACK_DAYS = 400
+STOP_FILTER = (
+    '(protoPayload.methodName:"instances.stop" OR protoPayload.methodName:"StopInstance")'
+    ' AND protoPayload.resourceName:"/instances/"'
+)
 
 
 def as_utc(value: datetime) -> datetime:
@@ -52,26 +60,54 @@ def instance_owner(instance) -> str:
     return instance.creator or ""
 
 
-def last_modified(instance) -> datetime | None:
-    timestamp = instance.update_time or instance.create_time
-    if timestamp is None:
-        return None
-    return as_utc(timestamp)
+def is_stopped(instance) -> bool:
+    state = instance.state
+    return getattr(state, "name", "") == "STOPPED"
 
 
-def select_stale_workbenches(instances, cutoff: datetime) -> list[dict]:
-    """Keep workbenches last modified on or before cutoff."""
+def stop_resource_name(entry) -> str:
+    payload = entry.payload
+    if isinstance(payload, dict):
+        return payload.get("resourceName") or payload.get("resource_name") or ""
+    resource_name = getattr(payload, "resource_name", None)
+    if resource_name:
+        return resource_name
+    proto = entry.to_api_repr().get("protoPayload") or {}
+    return proto.get("resourceName", "")
+
+
+def latest_stop_times(project_id: str, now: datetime) -> dict[str, datetime]:
+    """Newest stop audit log per instance id, searched across the log retention window."""
+    window_start = now - timedelta(days=LOG_LOOKBACK_DAYS)
+    log_filter = (
+        f'{STOP_FILTER} AND timestamp>="{window_start.strftime("%Y-%m-%dT%H:%M:%SZ")}"'
+    )
+    client = logging_v2.Client(project=project_id)
+    stops: dict[str, datetime] = {}
+    for entry in client.list_entries(filter_=log_filter, order_by=logging_v2.DESCENDING, page_size=1000):
+        instance_id = instance_display_name(stop_resource_name(entry))
+        if not instance_id or instance_id in stops or entry.timestamp is None:
+            continue
+        stops[instance_id] = as_utc(entry.timestamp)
+    return stops
+
+
+def select_stopped_workbenches(instances, stops: dict[str, datetime], cutoff: datetime) -> list[dict]:
+    """Keep stopped workbenches whose last stop log is on or before cutoff."""
     rows = []
     for instance in instances:
-        modified = last_modified(instance)
-        if modified is None or modified > cutoff:
+        if not is_stopped(instance):
+            continue
+        name = instance_display_name(instance.name)
+        stopped_at = stops.get(name)
+        if stopped_at is None or stopped_at > cutoff:
             continue
         rows.append(
             {
-                "name": instance_display_name(instance.name),
-                "last_modified": modified.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "name": name,
+                "last_stop": stopped_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "owner": instance_owner(instance),
-                "_sort": modified,
+                "_sort": stopped_at,
             }
         )
     rows.sort(key=lambda row: row["_sort"])
@@ -105,7 +141,8 @@ def build_report(project_id: str, bucket_name: str, stale_days: int, now: dateti
     now = as_utc(now or datetime.now(timezone.utc))
     cutoff = now - timedelta(days=stale_days)
     instances = list(list_workbenches(project_id))
-    rows = select_stale_workbenches(instances, cutoff)
+    stops = latest_stop_times(project_id, now)
+    rows = select_stopped_workbenches(instances, stops, cutoff)
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     object_name = f"workbenches/unused-workbenches-{stamp}.csv"
     uri = upload_csv(bucket_name, object_name, render_csv(rows))
