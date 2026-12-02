@@ -86,10 +86,10 @@ gcloud functions deploy report-unused-workbenches \
   --build-worker-pool="${BUILD_WORKER_POOL}" \
   --build-service-account="${BUILD_SERVICE_ACCOUNT}" \
   --timeout=540s \
-  --set-env-vars="BUCKET_NAME=${BUCKET_NAME},STALE_DAYS=${STALE_DAYS},PROJECT_ID=${PROJECT_ID}"
+  --clear-env-vars
 ```
 
-`--no-gen2` deploys a 1st gen function. The VPC, ingress, egress, and worker-pool flags are required by the organization policy on this project. On Windows Command Prompt, source is not available and `${BUCKET_NAME}` is not expanded. Set the variables, then use `%BUCKET_NAME%` in the command.
+`--no-gen2` deploys a 1st gen function. The VPC, ingress, egress, and worker-pool flags are required by the organization policy on this project. Do not pass `--set-env-vars` with `%BUCKET_NAME%` or `${BUCKET_NAME}`. Command Prompt stores that text as the value. `--clear-env-vars` removes those values from a previous deploy. The function reads `PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`, `BUCKET_NAME`, and `STALE_DAYS` from the `.env` file in this directory.
 
 ## Run it
 
