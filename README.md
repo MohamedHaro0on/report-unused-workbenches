@@ -5,17 +5,18 @@ HTTP Cloud Function that lists every Vertex AI Workbench instance in a Google Cl
 The CSV columns are:
 
 ```csv
+workbenches found in the project.
 name,last_stop,owner
-running-nb,2026-11-01T00:00:00Z,a@example.com
+running-nb,2026-11-20T08:15:00Z,a@example.com
 vruushali-24,2026-03-16T15:01:53Z,b@example.com
 must be deleted workbenches:
 name,last_stop,owner
 vruushali-24,2026-03-16T15:01:53Z,b@example.com
 ```
 
-The first table is every workbench and its newest `instances.stop` or `StopInstance` audit log. The log may be from a user or from the notebooks service account. After the `must be deleted workbenches:` row, the file lists workbenches that are still stopped and whose last stop is at least `STALE_DAYS` old. `STALE_DAYS` comes from `.env` at deploy time and defaults to 60. Owner is the instance owner email when the API returns one, otherwise the account that created the workbench.
+The first table is every workbench and its newest `instances.stop` or `StopInstance` audit log. The log may be from a user or from the notebooks service account. After the `must be deleted workbenches:` row, the file lists workbenches that are still stopped and whose last stop is at least `STALE_DAYS` old. `STALE_DAYS` comes from `.env` at deploy time and defaults to 60. Owner is the instance owner email when the API returns one, otherwise the account that created the workbench. The dates in the example above are sample values. `2026-03-16T15:01:53Z` matches one real stop log that was checked earlier; the other timestamp is only an illustration.
 
-Each run writes a new object, for example `gs://BUCKET/workbenches/unused-workbenches-20261130T134200Z.csv`. An empty result still uploads a file that contains only the header.
+Each run writes a new object, for example `gs://BUCKET/workbenches/unused-workbenches-20261130T134200Z.csv`. A project with no workbenches still uploads a file that contains both titles and both headers.
 
 ## What you need
 

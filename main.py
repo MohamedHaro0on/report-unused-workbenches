@@ -2,7 +2,10 @@
 
 Lists every Workbench instance with its newest stop audit log, then lists
 the ones that must be deleted: still stopped, with that stop at least
-STALE_DAYS old and no later start. The CSV contains:
+STALE_DAYS old and no later start. The CSV contains two titled sections. The first is titled
+"workbenches found in the project." and lists every instance. The second
+is titled "must be deleted workbenches:" and lists the deletion candidates.
+Columns are:
 
     name, last_stop, owner
 
@@ -150,6 +153,7 @@ def must_delete_rows(rows: list[dict], cutoff: datetime) -> list[dict]:
 def render_csv(all_rows: list[dict], delete_rows: list[dict]) -> str:
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(["workbenches found in the project."])
     writer.writerow(CSV_HEADER)
     for row in all_rows:
         writer.writerow([row["name"], row["last_stop"], row["owner"]])
