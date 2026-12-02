@@ -9,7 +9,7 @@ every instance. The second is titled "must be deleted workbenches:" and
 lists the deletion candidates.
 Columns are:
 
-    name, last_stop, owner
+    name, last_stop, days_stopped, owner
 
 The stop time comes from Cloud Audit Logs (instances.stop or StopInstance),
 including stops made by a user and by the notebooks service account.
@@ -59,7 +59,7 @@ _load_env_file()
 
 logger = logging.getLogger(__name__)
 
-CSV_HEADER = ("name", "last_stop", "owner")
+CSV_HEADER = ("name", "last_stop", "days_stopped", "owner")
 DEFAULT_STALE_DAYS = 60
 # Admin Activity logs are kept for about 400 days. The logging client searches
 # only the last 24 hours unless the filter itself contains a timestamp.
@@ -196,19 +196,42 @@ def latest_power_times(
     return collect_power_times(entries, instance_ids)
 
 
-def workbench_rows(instances, stops: dict[str, datetime], starts: dict[str, datetime]) -> list[dict]:
+def days_stopped_value(
+    stopped: bool,
+    stopped_at: datetime | None,
+    started_at: datetime | None,
+    now: datetime,
+) -> str:
+    """Whole days since the newest stop, while the workbench is still stopped."""
+    if not stopped:
+        return ""
+    if stopped_at is not None and (started_at is None or started_at <= stopped_at):
+        return str((now - stopped_at).days)
+    if stopped_at is None and started_at is None:
+        return f"{LOG_LOOKBACK_DAYS}+"
+    return ""
+
+
+def workbench_rows(
+    instances,
+    stops: dict[str, datetime],
+    starts: dict[str, datetime],
+    now: datetime,
+) -> list[dict]:
     rows = []
     for instance in instances:
         name = instance_display_name(instance.name)
         stopped_at = stops.get(name)
+        started_at = starts.get(name)
         rows.append(
             {
                 "name": name,
                 "last_stop": "" if stopped_at is None else stopped_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "days_stopped": days_stopped_value(is_stopped(instance), stopped_at, started_at, now),
                 "owner": instance_owner(instance),
                 "_stopped": is_stopped(instance),
                 "_stopped_at": stopped_at,
-                "_started_at": starts.get(name),
+                "_started_at": started_at,
             }
         )
     rows.sort(key=lambda row: (row["_stopped_at"] is None, row["_stopped_at"] or row["name"], row["name"]))
@@ -242,11 +265,11 @@ def render_csv(all_rows: list[dict], delete_rows: list[dict]) -> str:
     writer.writerow(["workbenches found in the project."])
     writer.writerow(CSV_HEADER)
     for row in all_rows:
-        writer.writerow([row["name"], row["last_stop"], row["owner"]])
+        writer.writerow([row["name"], row["last_stop"], row["days_stopped"], row["owner"]])
     writer.writerow(["must be deleted workbenches:"])
     writer.writerow(CSV_HEADER)
     for row in delete_rows:
-        writer.writerow([row["name"], row["last_stop"], row["owner"]])
+        writer.writerow([row["name"], row["last_stop"], row["days_stopped"], row["owner"]])
     return buffer.getvalue()
 
 
@@ -269,7 +292,7 @@ def build_report(project_id: str, bucket_name: str, stale_days: int, now: dateti
     instances = list(list_workbenches(project_id))
     instance_ids = [instance_display_name(instance.name) for instance in instances]
     stops, starts = latest_power_times(project_id, instance_ids, now)
-    all_rows = workbench_rows(instances, stops, starts)
+    all_rows = workbench_rows(instances, stops, starts, now)
     delete_rows = must_delete_rows(all_rows, cutoff)
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     object_name = f"workbenches/unused-workbenches-{stamp}.csv"

@@ -6,15 +6,15 @@ The CSV columns are:
 
 ```csv
 workbenches found in the project.
-name,last_stop,owner
-running-nb,2026-11-20T08:15:00Z,a@example.com
-vruushali-24,2026-03-16T15:01:53Z,b@example.com
+name,last_stop,days_stopped,owner
+running-nb,2026-11-20T08:15:00Z,12,a@example.com
+vruushali-24,2026-03-16T15:01:53Z,260,b@example.com
 must be deleted workbenches:
-name,last_stop,owner
-vruushali-24,2026-03-16T15:01:53Z,b@example.com
+name,last_stop,days_stopped,owner
+vruushali-24,2026-03-16T15:01:53Z,260,b@example.com
 ```
 
-The first table is every workbench and its newest `instances.stop` or `StopInstance` audit log. One Cloud Logging query asks for the stop and start rows of every workbench over the last 400 days, newest first, and the function keeps the first stop and the first start for each name. The filter includes a `timestamp` bound. Without that word, the Logging client searches only the last 24 hours, which leaves `last_stop` blank for every older stop. The log may be from a user or from the notebooks service account. `last_stop` is empty only when that 400-day query returns no stop row for that instance. After the `must be deleted workbenches:` row, the file lists workbenches that are still stopped and had neither a stop nor a start inside `STALE_DAYS`. A missing stop log is included when there is also no start log in that window: the instance has been stopped for at least that long. A stop or start newer than the cutoff keeps the workbench off the delete list. `STALE_DAYS` comes from `.env` at deploy time and defaults to 60. Owner is the instance owner email when the API returns one, otherwise the account that created the workbench. The dates in the example above are sample values. `2026-03-16T15:01:53Z` matches one real stop log that was checked earlier; the other timestamp is only an illustration.
+The first table is every workbench and its newest `instances.stop` or `StopInstance` audit log. One Cloud Logging query asks for the stop and start rows of every workbench over the last 400 days, newest first, and the function keeps the first stop and the first start for each name. The filter includes a `timestamp` bound. Without that word, the Logging client searches only the last 24 hours, which leaves `last_stop` blank for every older stop. The log may be from a user or from the notebooks service account. `last_stop` is empty only when that 400-day query returns no stop row for that instance. `days_stopped` is the number of whole days from that stop until the report runs, and it is filled only while the workbench is still stopped. A value of `400+` means the workbench is stopped and neither a stop nor a start was found in the retained logs, so it has been stopped for at least 400 days. A running workbench leaves `days_stopped` empty. After the `must be deleted workbenches:` row, the file lists workbenches that are still stopped and had neither a stop nor a start inside `STALE_DAYS`. A missing stop log is included when there is also no start log in that window: the instance has been stopped for at least that long. A stop or start newer than the cutoff keeps the workbench off the delete list. `STALE_DAYS` comes from `.env` at deploy time and defaults to 60. Owner is the instance owner email when the API returns one, otherwise the account that created the workbench. The dates in the example above are sample values. `2026-03-16T15:01:53Z` matches one real stop log that was checked earlier; the other timestamp is only an illustration.
 
 Each run writes a new object, for example `gs://BUCKET/workbenches/unused-workbenches-20261130T134200Z.csv`. A project with no workbenches still uploads a file that contains both titles and both headers.
 
